@@ -1,0 +1,16 @@
+# Normalize line endings for text files; keep everything else byte-exact.
+* text=auto
+
+*.md      text eol=lf
+*.csv     text eol=crlf
+*.gitignore text eol=lf
+*.gitattributes text eol=lf
+
+# Binary design files, documents and images
+*.pdf     binary
+*.xlsx    binary
+*.epro2   binary
+*.epru    binary
+*.png     binary
+*.jpg     binary
+*.jpeg    binary
