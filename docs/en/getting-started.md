@@ -10,9 +10,9 @@
 | DC power supply | 7 – 24 V (2S – 5S LiPo or a 12 V adapter); a current-limited lab supply is recommended |
 | Motor | Three-phase PMSM / BLDC, typically a 42-series (NEMA 17 frame) 24 V / 30 W motor |
 | SWD debugger | J-Link or compatible, 4-wire SWD |
-| USB-TTL adapter | 3.3 V levels, for the UART / FOTA host tool |
-| Host software | FOTA (open source) — live waveforms and speed control |
-| Magnetic encoder (optional) | KTH5502 (16-bit, SPI / I²C) for sensored FOC |
+| USB-TTL adapter | 3.3 V levels, for the UART waveform stream (4 000 000 baud) |
+| Host software | Any JustFloat-compatible serial plotter, for example VOFA+ — live waveforms |
+| Magnetic encoder (optional) | KTH5502 (16-bit, SPI / I²C) for sensored FOC (in development) |
 
 ## 2. Board map
 
@@ -51,6 +51,13 @@ Connect the debugger to `U6`:
 
 Power the board from its own supply and use pin 4 only as the debugger's target-voltage sense input; do not power the whole board from the debugger through pin 4 unless you know what you are doing. `BOOT0` is tied to ground on the board, so the MCU always starts from the main flash.
 
+**Building and flashing the included firmware** (source in [`firmware/`](../../firmware/)):
+
+- **Keil MDK** — open `firmware/Template/Keil5_project/Project.uvprojx` (target `GD32F303_FOC`; needs ARM Compiler 6 and the GigaDevice GD32F30x DFP), build, then download with your debugger.
+- **GCC** — run `firmware/Template/GCC_project/build.bat` (arm-none-eabi-gcc and GNU make); `build.bat flash` programs `build\Project.hex` with a J-Link. Details: [firmware/Template/GCC_project/README.md](../../firmware/Template/GCC_project/README.md) (中文).
+
+The firmware is a single image that starts at `0x08000000` — there is no bootloader. Before the first start, open `firmware/Template/foc/foc_config.h` and enter the parameters of your motor (pole pairs, phase resistance, inductance, flux linkage); the defaults are the author's test-motor values.
+
 ## 5. Setting the over-current threshold
 
 The over-current comparator monitors the sum of the three low-side currents. The threshold is set with `VR1`:
@@ -59,13 +66,14 @@ The over-current comparator monitors the sum of the three low-side currents. The
 
 For example, a trimmer voltage of 1.94 V corresponds to a trip level of about 10 A. `AOCS` is also routed to PA3 of the MCU, so the firmware can read the configured threshold. Start with plenty of margin and tighten it once the current loop is tuned.
 
-## 6. Connecting the motor and the host tool
+## 6. Connecting the motor and viewing waveforms
 
 1. Connect the motor phases to `MA`, `MB`, `MC`. The phase order is not a safety concern — if the direction of rotation is wrong, swap any two phases or invert it in the firmware.
 2. Connect the USB-TTL adapter to `H2`: adapter **RX ← PB6 (USART0_TX, pin 7)**, adapter **TX → PB7 (USART0_RX, pin 5)**, GND to pin 3. **3.3 V levels only.**
-3. Start the FOTA host tool, select the serial port, and watch live waveforms of IA / IB / IC and other variables or set the target speed. The on-board potentiometer `R7` can also be used to set the speed directly.
+3. Open the serial port in a JustFloat-compatible host such as VOFA+ (4 000 000 baud, 8N1). The firmware streams four channels: `ia`, `ib`, `ic` and `observer.theta`.
+4. The speed is set with the on-board potentiometer `R7`: below 0.4 V the motor is stopped (a latched fault is cleared as well), from 0.5 V it starts, and 0.5 – 2.5 V maps linearly to the speed range. The user LED blinks at 1 Hz when everything is normal and at 5 Hz when a fault is latched.
 
-## 7. Running sensored FOC (KTH5502 encoder)
+## 7. Connecting a KTH5502 encoder (sensored FOC, in development)
 
 Wire the encoder to the GPIO header `H2`:
 
@@ -78,7 +86,7 @@ Wire the encoder to the GPIO header `H2`:
 | MISO / SDA | 11 | PB4 (SPI0_MISO) |
 | MOSI | 9 | PB5 (SPI0_MOSI) |
 
-For the I²C interface use SCL on pin 16 (PB8) and SDA on pin 14 (PB9). The encoder must be powered from 3.3 V, the same level as the MCU.
+For the I²C interface use SCL on pin 16 (PB8) and SDA on pin 14 (PB9). The encoder must be powered from 3.3 V, the same level as the MCU. The released firmware does not use the encoder yet — this wiring is prepared for the sensored FOC firmware that is in development.
 
 ## 8. Looking at current waveforms with an oscilloscope
 

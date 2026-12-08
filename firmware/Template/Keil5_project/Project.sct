@@ -1,0 +1,26 @@
+; *************************************************************
+; *** Scatter-Loading for GD32F303 FOC                       ***
+; *** This file is manually maintained, NOT auto-generated. ***
+; ***                                                       ***
+; ***   0x08000000 : Vector table + Code (256KB, 整片 Flash) ***
+; ***   0x20000000 : RAM (48KB, 整片 SRAM)                   ***
+; ***                                                       ***
+; *** 不分区: 本工程是芯片上唯一的固件, 直接从 Flash 起始地址  ***
+; *** 运行, 没有保留区; 上电复位向量即本工程向量表, 无需设置   ***
+; *** VTOR。                                                 ***
+; ***                                                       ***
+; *** 在 Keil 的 Target 对话框里取消勾选 "Use Memory          ***
+; *** Layout from Target Dialog" 才会使用本文件。             ***
+; *************************************************************
+
+LR_IROM1 0x08000000 0x00040000  {
+  ER_IROM1 0x08000000 0x00040000  {
+    *.o (RESET, +First)
+    *(InRoot$$Sections)
+    .ANY (+RO)
+    .ANY (+XO)
+  }
+  RW_IRAM1 0x20000000 0x0000C000 {
+    .ANY (+RW +ZI)
+  }
+}

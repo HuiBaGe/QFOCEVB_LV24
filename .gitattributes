@@ -6,6 +6,9 @@
 *.gitignore text eol=lf
 *.gitattributes text eol=lf
 
+# Firmware sources are kept exactly as authored (UTF-8 text, LF endings on every platform)
+firmware/** text=auto eol=lf
+
 # Binary design files, documents and images
 *.pdf     binary
 *.xlsx    binary

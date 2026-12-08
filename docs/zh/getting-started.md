@@ -10,9 +10,9 @@
 | 直流电源 | 7 – 24 V（2S – 5S 锂电池或 12 V 适配器），建议带限流功能|
 | 电机 | 三相 PMSM / BLDC，典型为 42 系列（NEMA 17 尺寸）24 V / 30 W|
 | SWD 调试器|J-Link 等，4 线 SWD|
-| USB-TTL 模块|3.3 V 电平，用于 UART / FOTA 上位机|
-| 上位机软件|FOTA（开源），用于观测波形、设定转速|
-| 磁编码器（可选）|KTH5502（16bit，SPI / I²C），有感 FOC 使用|
+| USB-TTL 模块|3.3 V 电平，用于读取 UART 波形数据（波特率 4000000）|
+| 上位机软件|任意支持 JustFloat 协议的串口波形软件，如 VOFA+，用于观测波形|
+| 磁编码器（可选）|KTH5502（16bit，SPI / I²C），有感 FOC 使用（开发中）|
 
 ## 2. 板上的接口
 
@@ -51,6 +51,13 @@
 
 建议给板子用自身电源供电，调试器只把第 4 脚当作目标电压检测输入；除非清楚后果，否则不要用调试器通过第 4 脚给整板供电。`BOOT0` 在板上直接接地，MCU 始终从主 Flash 启动。
 
+**编译并烧录仓库自带的固件**（源码在 [`firmware/`](../../firmware/)）：
+
+- **Keil MDK** —— 打开 `firmware/Template/Keil5_project/Project.uvprojx`（目标 `GD32F303_FOC`，需要 ARM Compiler 6 和 GigaDevice GD32F30x DFP），编译后用调试器下载。
+- **GCC** —— 运行 `firmware/Template/GCC_project/build.bat`（需要 arm-none-eabi-gcc 和 GNU make）；`build.bat flash` 用 J-Link 烧录 `build\Project.hex`。详见 [firmware/Template/GCC_project/README.md](../../firmware/Template/GCC_project/README.md)。
+
+固件是从 `0x08000000` 起始的单一镜像，没有 bootloader。首次启动前，请打开 `firmware/Template/foc/foc_config.h` 填写你所用电机的参数（极对数、相电阻、电感、磁链）；默认值是作者测试电机的参数。
+
 ## 5. 设定过流阈值
 
 过流比较器监测的是三相低边电流之和，阈值由 `VR1` 设定：
@@ -59,13 +66,14 @@
 
 例如 `VR1` 中点电压为 1.94 V 时，保护电流约为 10 A。`AOCS` 同时接到 MCU 的 PA3，固件可以读出当前设定的阈值。建议先留足裕量，等电流环调稳后再收紧。
 
-## 6. 连接电机与上位机
+## 6. 连接电机与观测波形
 
 1. 电机三相线接到 `MA`、`MB`、`MC`。相序不影响安全，转向不对时交换任意两相或在固件里取反。
 2. USB-TTL 模块接到 `H2`：模块 **RX ← PB6（USART0_TX，第 7 脚）**，模块 **TX → PB7（USART0_RX，第 5 脚）**，GND 接第 3 脚。**必须是 3.3 V 电平**。
-3. 打开 FOTA 上位机，选择对应串口，即可实时观测 IA / IB / IC 等变量波形并设定转速；也可以直接旋转板载电位计 `R7` 调速。
+3. 在支持 JustFloat 协议的上位机（如 VOFA+）中打开串口（波特率 4000000，8N1）。固件输出 4 个通道：`ia`、`ib`、`ic`、`observer.theta`。
+4. 转速由板载电位计 `R7` 设定：低于 0.4V 时停机（同时清除锁存的故障），达到 0.5V 时启动，0.5 – 2.5V 线性对应转速范围。一切正常时用户 LED 以 1Hz 慢闪，有锁存故障时以 5Hz 快闪。
 
-## 7. 运行有感 FOC（外接 KTH5502 编码器）
+## 7. 连接 KTH5502 编码器（有感 FOC，开发中）
 
 编码器接到 GPIO 排针 `H2`：
 
@@ -78,7 +86,7 @@
 | MISO / SDA|11|PB4（SPI0_MISO）|
 | MOSI|9|PB5（SPI0_MOSI）|
 
-使用 I²C 接口时：SCL 接第 16 脚（PB8），SDA 接第 14 脚（PB9）。编码器的供电电平必须与 MCU 一致（3.3 V）。
+使用 I²C 接口时：SCL 接第 16 脚（PB8），SDA 接第 14 脚（PB9）。编码器的供电电平必须与 MCU 一致（3.3 V）。已发布的固件暂未使用编码器 —— 这里的接线是为开发中的有感 FOC 固件准备的。
 
 ## 8. 用示波器看电流波形
 

@@ -13,11 +13,11 @@
 
 ## 特点
 
-- **完全开源的硬件** —— 原理图、PCB 图、嘉立创EDA专业版工程文件、BOM 和产品规格书全部在本仓库中。
-- **无感 + 有感 FOC** —— 可运行无感 FOC（观测器估算转子位置，I/F 启动）；也可搭配 KTH5502 磁编码器（16bit，SPI / I²C）运行有感 FOC。
+- **硬件与固件都在本仓库** —— 原理图、PCB 图、嘉立创EDA专业版工程文件、BOM、产品规格书以及无感 FOC 固件源码全部在本仓库中。
+- **附带无感 FOC 固件** —— 滑模观测器 + PLL，I/F 启动，板载电位计调速（提供 Keil MDK 与 GCC 工程）。搭配 KTH5502 磁编码器（16bit，SPI / I²C）的有感 FOC 正在开发中。
 - **完整的信号链** —— 三路 2 mΩ 低边采样电阻 + 14.24 倍差分放大（IA、IB、IBUS），母线电压与三相相电压采样，NTC 板温检测，板载调速电位计。
 - **带保护的功率级** —— 低边 MOSFET 防反接（无二极管压降），电位计设定阈值的硬件过流比较器，每颗 MOSFET 并联 RC 吸收电路。
-- **调试方便** —— 4 线 SWD 调试口，UART 适配 FOTA 上位机（实时观测变量波形、设定转速），6 路 PWM 排针可接逻辑分析仪，IA / IB / IBUS 测试点。
+- **调试方便** —— 4 线 SWD 调试口，UART 以 JustFloat 格式输出波形（4 通道，4 Mbps），可接 VOFA+ 等上位机，6 路 PWM 排针可接逻辑分析仪，IA / IB / IBUS 测试点。
 - **易于扩展** —— 全部空闲 GPIO 引至 2×10P 2.54mm 排针：UART / SPI / I²C / CAN 以及 3.3 V 电源。
 
 ## 技术规格
@@ -34,9 +34,10 @@
 | 电流采样 | 3 × 2mΩ 低边采样电阻，3 × TLV9064 差分放大，增益 ≈ 14.24，偏置 1.65V → IA、IB、IBUS |
 | 电压采样 | 母线电压 + 三相相电压，200kΩ : 10kΩ 分压（分压比 ≈ 21 : 1） |
 | 保护 | 低边防反接；硬件过流比较器（LM393），电位计设定阈值；NTC 板温监测 |
-| PWM | TIMER0 互补 PWM，硬件死区（固件默认 20kHz） |
+| PWM | TIMER0 互补 PWM，硬件死区（固件为 20kHz） |
 | 位置反馈 | 无感（观测器），或通过排针外接 KTH5502 磁编码器（16bit，SPI / I²C） |
-| 调试 | 4 线 SWD 调试口（JLINK 等），UART（3.3V TTL）适配 FOTA 上位机 |
+| 固件 | 无感 FOC：SMO + PLL 观测器，I/F 启动，电位计调速，多重保护；Keil MDK 与 GCC 工程位于 `firmware/` |
+| 调试 | 4 线 SWD 调试口（JLINK 等）；UART（3.3V TTL）以 JustFloat 格式输出波形（4 通道，4Mbps） |
 | 扩展 | 2×10P 2.54mm 排针，全部空闲 GPIO 引出（UART / SPI / I²C / CAN），3.3V 对外供电 ≤ 30mA |
 | 板载人机交互 | 调速电位计、过流阈值微调电位计、电源 LED、用户 LED |
 | 测试点 | IA、IB、IBUS（放大后的电流信号）及 GND |
@@ -95,10 +96,28 @@ flowchart LR
 1. **供电** —— 将 7 – 24 V 电源接到 `+`（VBAT）和 `−` 焊盘。电源反接不会损坏板子；但超过 24V 不在保护范围内。
 2. **电机** —— 三相线接到 `MA`、`MB`、`MC` 焊盘。
 3. **过流阈值** —— 用微调电位计 `VR1` 设定（公式见硬件说明文档）。
-4. **调试** —— 将 SWD 调试器接到排针 `U6`（1 GND、2 SWDIO、3 SWCLK、4 3.3V），烧录固件。
-5. **调参** —— 将 3.3V USB-TTL 模块接到 `PB6`（TX，H2 第 7 脚）和 `PB7`（RX，H2 第 5 脚），用 FOTA 上位机实时观测波形并设定转速。
+4. **调试** —— 将 SWD 调试器接到排针 `U6`（1 GND、2 SWDIO、3 SWCLK、4 3.3V），烧录固件（见下文[固件](#固件)）。
+5. **调参** —— 要观测实时波形，将 3.3V USB-TTL 模块接到 `PB6`（TX，H2 第 7 脚）和 `PB7`（RX，H2 第 5 脚），在支持 JustFloat 的上位机（如 VOFA+）中打开串口（波特率 4000000）。转速由板载电位计 `R7` 设定。
 
 详细步骤见 **[docs/zh/getting-started.md](docs/zh/getting-started.md)**。
+
+## 固件
+
+[`firmware/`](firmware/) 是本板的 GD32F303 无感 FOC 固件（已发布标签 `V0.1`）：
+
+- **算法** —— 滑模观测器（SMO）+ 归一化 PLL 估算转子电角度；电机以 I/F 开环方式起动（转子定位 → 开环加速 → 双 DQ 轴投影切换），然后切入闭环运行。电流环与观测器以 20kHz 运行，速度环与状态机每 1ms 运行一次。
+- **控制与保护** —— 转速由板载电位计 `R7` 设定。软件保护包括过流、母线过压 / 欠压、过温；硬件比较器接入 `TIMER0` 刹车输入（PB12）；独立看门狗在主循环卡死时复位 MCU。
+- **波形输出** —— `USART0`（PB6 TX、PB7 RX）以 4000000 波特率按 JustFloat 帧输出 4 个通道：`ia`、`ib`、`ic`、`observer.theta`。
+- **目录结构** —— `firmware/Template/` 为应用层（`app/`）、FOC 控制算法（`foc/`）、板级支持（`src/board/`）和两个工程（`Keil5_project/`、`GCC_project/`）；`firmware/Firmware/` 为 GD32F30x 标准外设库与 CMSIS。
+
+| 事项 | 做法 |
+| --- | --- |
+| 用 Keil MDK 编译 | 打开 `firmware/Template/Keil5_project/Project.uvprojx`（目标 `GD32F303_FOC`，ARM Compiler 6，需安装 GigaDevice GD32F30x DFP），编译后用调试器下载 |
+| 用 GCC 编译 | 运行 `firmware/Template/GCC_project/build.bat`（arm-none-eabi-gcc + GNU make）；`build.bat flash` 用 J-Link 烧录 hex。说明见 [GCC_project/README.md](firmware/Template/GCC_project/README.md) |
+| 适配你的电机 | 在 `firmware/Template/foc/foc_config.h` 中填写极对数、相电阻、电感和磁链 —— 默认值是作者测试电机的参数 |
+| 调速电位计 | 低于 0.4V：停机并清除锁存故障；达到 0.5V：启动；0.5 – 2.5V 线性对应转速范围 |
+
+两个工程均按 `GD32F303RC` 配置（256KB Flash / 48KB RAM，与板上 GD32F303CCT6 的存储容量相同）。代码注释部分为中英双语、部分仅中文；GCC 说明文档为中文。
 
 ## 仓库结构
 
@@ -110,6 +129,9 @@ flowchart LR
 │   ├── en/                       ← Hardware description, getting started
 │   ├── zh/                       ← 硬件说明、快速上手
 │   └── images/                   ← 图片
+├── firmware/
+│   ├── Template/                 ← 应用层、FOC 控制算法、板级代码，Keil MDK 与 GCC 工程
+│   └── Firmware/                 ← GD32F30x 标准外设库与 CMSIS
 └── hardware/
     ├── project/                  ← 嘉立创EDA专业版工程文件（.epro2）—— 原理图 + PCB 源文件
     ├── schematic/                ← 原理图（PDF）
@@ -126,6 +148,7 @@ flowchart LR
 | --- | --- | --- |
 | 硬件说明 | [docs/zh/hardware.md](docs/zh/hardware.md) | [docs/en/hardware.md](docs/en/hardware.md) |
 | 快速上手 | [docs/zh/getting-started.md](docs/zh/getting-started.md) | [docs/en/getting-started.md](docs/en/getting-started.md) |
+| 固件 GCC 编译与烧录说明 | [firmware/Template/GCC_project/README.md](firmware/Template/GCC_project/README.md) | — |
 | 产品规格书 V1.0 | [PDF](hardware/datasheet/ZFOCEVB_LV24_V1_Datasheet_V1.0_zh-CN.pdf) | — |
 | 原理图 | [PDF](hardware/schematic/SCH_ZFOCEVB_LV24_V1_2026-12-07.pdf) | [PDF](hardware/schematic/SCH_ZFOCEVB_LV24_V1_2026-12-07.pdf) |
 | PCB 图 | [PDF](hardware/pcb/PCB_ZFOCEVB_LV24_V1_2026-12-07.pdf) | [PDF](hardware/pcb/PCB_ZFOCEVB_LV24_V1_2026-12-07.pdf) |
@@ -136,9 +159,9 @@ flowchart LR
 | | |
 | --- | --- |
 | 硬件 V1.0 | 已发布 —— 见本仓库 |
-| 无感 FOC 固件 | 已完成 |
-| 有感 FOC 固件（KTH5502） | 开发中 |
-| 固件与 FOTA 上位机 | 由作者在独立仓库维护 |
+| 无感 FOC 固件 | 已发布 —— 源码在 `firmware/`，标签 `V0.1` |
+| 有感 FOC 固件（KTH5502） | 开发中（已包含编码器驱动源码，尚未加入工程编译） |
+| FOTA 上位机 | 尚未发布；已发布的固件以 JustFloat 格式输出波形，任何支持该格式的上位机都可以显示 |
 
 ## 定制服务
 
@@ -153,7 +176,7 @@ flowchart LR
 
 ## 许可证
 
-待定。在本仓库加入 `LICENSE` 文件之前，硬件设计文件、文档和图片的所有权利归作者所有。
+待定。在本仓库加入 `LICENSE` 文件之前，硬件设计文件、固件、文档和图片的所有权利归作者所有。固件中包含的第三方代码采用 BSD 3 条款许可（GigaDevice GD32F30x 固件库、Arm CMSIS），源文件中保留了其许可声明。
 
 ## 作者
 

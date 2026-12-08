@@ -1,0 +1,38 @@
+; *************************************************************
+; *** Custom Scatter-Loading for GD32F350 FOC APP         ***
+; *** This file is manually maintained, NOT auto-generated. ***
+; ***
+; ***   0x08004000 : Code (43KB)                               ***
+; ***   0x0800EC00 : App Version Info (32B)                      ***
+; ***   0x0800EC20 : Code tail (992B)                            ***
+; ***   0x0800F400 : Device info (outside APP)                   ***
+; ***   0x0800F800 : FW info (outside APP)                         ***
+; ***   0x0800FC00 : Parameters (outside APP)                     ***
+; *************************************************************
+
+LR_IROM1 0x08004000 0x0000B000  {    ; load region: 45KB
+
+  ; Code and read-only data, up to 43KB
+  ER_IROM1 0x08004000 0x0000AC00 {
+   *.o (RESET, +First)
+   *(InRoot$$Sections)
+   .ANY (+RO)
+   .ANY (+XO)
+  }
+
+  ; App version info at 43KB offset (match by file name)
+  ER_VERSION +0 {
+   app_version.o (+RO)
+  }
+
+  ; Remaining code after version info
+  ER_CODE +0 {
+   .ANY (+RO)
+   .ANY (+XO)
+  }
+
+  ; RAM
+  RW_IRAM1 0x20000000 0x00002000 {
+   .ANY (+RW +ZI)
+  }
+}

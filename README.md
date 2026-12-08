@@ -13,11 +13,11 @@
 
 ## Highlights
 
-- **Fully open-source hardware** — schematic, PCB drawings, the LCEDA Pro (EasyEDA Pro) project file, BOM and datasheet are all in this repository.
-- **Sensorless + sensored FOC** — run sensorless FOC (observer-based, I/F start-up), or fit a KTH5502 magnetic encoder (16-bit, SPI / I²C) for sensored FOC.
+- **Hardware and firmware in one repository** — schematic, PCB drawings, the LCEDA Pro (EasyEDA Pro) project file, BOM, datasheet and the sensorless FOC firmware source are all here.
+- **Sensorless FOC firmware included** — sliding-mode observer + PLL, I/F start-up, speed set by the on-board potentiometer (Keil MDK and GCC projects). Sensored FOC with a KTH5502 magnetic encoder (16-bit, SPI / I²C) is in development.
 - **Complete signal chain** — three 2 mΩ low-side shunts with 14.24× differential amplifiers (IA, IB, IBUS), bus-voltage and three phase-voltage sensing, NTC board-temperature sensing and an on-board speed potentiometer.
 - **Protected power stage** — low-side reverse-polarity protection with a MOSFET (no diode drop), a hardware over-current comparator whose threshold is set by a trim potentiometer, and an RC snubber across every MOSFET.
-- **Easy to debug** — 4-pin SWD header, UART for the FOTA host tool (live variable waveforms and speed control), a 6-pin PWM header for a logic analyzer, and IA / IB / IBUS test points.
+- **Easy to debug** — 4-pin SWD header, a UART that streams JustFloat waveforms (4 channels at 4 Mbps) to hosts such as VOFA+, a 6-pin PWM header for a logic analyzer, and IA / IB / IBUS test points.
 - **Expandable** — every free GPIO on a 2×10 pin 2.54 mm header: UART, SPI, I²C and CAN pins plus 3.3 V power.
 
 ## Specifications
@@ -34,9 +34,10 @@
 | Current sensing | 3 × 2 mΩ low-side shunts, 3 × TLV9064 differential amplifiers, gain ≈ 14.24, bias 1.65 V → IA, IB, IBUS |
 | Voltage sensing | Bus voltage + three phase voltages, 200 kΩ : 10 kΩ dividers (÷ 21) |
 | Protection | Low-side reverse-polarity protection; hardware over-current comparator (LM393) with potentiometer-set threshold; NTC board-temperature monitoring |
-| PWM | TIMER0 complementary PWM with hardware dead time (20 kHz by default in the firmware) |
+| PWM | TIMER0 complementary PWM with hardware dead time (20 kHz in the firmware) |
 | Position feedback | Sensorless (observer), or KTH5502 magnetic encoder (16-bit, SPI / I²C) via the GPIO header |
-| Debug & tuning | 4-pin SWD header (J-Link and compatible), UART (3.3 V TTL) for the FOTA host tool |
+| Firmware | Sensorless FOC: SMO + PLL observer, I/F start-up, speed-potentiometer control, protections; Keil MDK and GCC projects in `firmware/` |
+| Debug & tuning | 4-pin SWD header (J-Link and compatible); UART (3.3 V TTL) streaming JustFloat waveforms (4 channels, 4 Mbps) |
 | Expansion | 2×10 pin 2.54 mm header with all free GPIOs (UART / SPI / I²C / CAN), 3.3 V ≤ 30 mA |
 | On-board controls | Speed potentiometer, over-current threshold trimmer, power LED, user LED |
 | Test points | IA, IB, IBUS (amplified current signals) and GND |
@@ -95,10 +96,28 @@ The complete MCU pin map, the theory of each circuit and all design formulas are
 1. **Power** — connect a 7 – 24 V supply to the `+` (VBAT) and `−` pads. Reversing the supply does not damage the board; exceeding 24 V is not protected against.
 2. **Motor** — connect the three phases to the `MA`, `MB`, `MC` pads.
 3. **Over-current threshold** — set it with trimmer `VR1` (see the formula in the hardware documentation).
-4. **Debug** — connect a SWD debugger to header `U6` (1 GND, 2 SWDIO, 3 SWCLK, 4 3.3 V) and flash your firmware.
-5. **Tuning** — connect a 3.3 V USB-TTL adapter to `PB6` (TX, H2 pin 7) and `PB7` (RX, H2 pin 5) and use the FOTA host tool to watch live waveforms and set the speed.
+4. **Debug** — connect a SWD debugger to header `U6` (1 GND, 2 SWDIO, 3 SWCLK, 4 3.3 V) and flash the firmware (see [Firmware](#firmware) below).
+5. **Tuning** — to watch live waveforms, connect a 3.3 V USB-TTL adapter to `PB6` (TX, H2 pin 7) and `PB7` (RX, H2 pin 5) and open the port in a JustFloat-compatible host such as VOFA+ (4 000 000 baud). The speed is set with the on-board potentiometer `R7`.
 
 Step-by-step instructions: **[docs/en/getting-started.md](docs/en/getting-started.md)**
+
+## Firmware
+
+[`firmware/`](firmware/) contains the sensorless FOC firmware for the GD32F303 (released as tag `V0.1`):
+
+- **Algorithm** — a sliding-mode observer (SMO) with a normalized PLL estimates the rotor angle. The motor starts in I/F open-loop mode (rotor alignment → ramp → dual-DQ projection switch) and then runs closed-loop. The current loop and the observer run at 20 kHz; the speed loop and the state machine run every 1 ms.
+- **Control and protection** — the speed is set by the on-board potentiometer `R7`. Software protection covers over-current, bus over-/under-voltage and over-temperature; the `TIMER0` break input (PB12) handles the hardware comparator; an independent watchdog resets the MCU if the main loop stalls.
+- **Waveform output** — `USART0` (PB6 TX, PB7 RX) streams four channels as JustFloat frames at 4 000 000 baud: `ia`, `ib`, `ic` and `observer.theta`.
+- **Layout** — `firmware/Template/` holds the application (`app/`), the FOC control code (`foc/`), the board support (`src/board/`) and the two projects (`Keil5_project/`, `GCC_project/`); `firmware/Firmware/` holds the GD32F30x standard peripheral library and CMSIS.
+
+| What | How |
+| --- | --- |
+| Build with Keil MDK | Open `firmware/Template/Keil5_project/Project.uvprojx` (target `GD32F303_FOC`, ARM Compiler 6, GigaDevice GD32F30x DFP), build, then download with your debugger |
+| Build with GCC | Run `firmware/Template/GCC_project/build.bat` (arm-none-eabi-gcc + GNU make); `build.bat flash` programs the hex with a J-Link. Guide (中文): [GCC_project/README.md](firmware/Template/GCC_project/README.md) |
+| Adapt to your motor | Enter the pole pairs, phase resistance, inductance and flux linkage in `firmware/Template/foc/foc_config.h` — the defaults are the author's test-motor values |
+| Speed potentiometer | Below 0.4 V: motor stopped and latched faults cleared; from 0.5 V: motor running; 0.5 – 2.5 V maps linearly to the speed range |
+
+Both projects are configured for `GD32F303RC` (256 KB Flash / 48 KB RAM, the same memory size as the board's GD32F303CCT6). Code comments are partly bilingual (Chinese / English) and partly Chinese only; the GCC guide is in Chinese.
 
 ## Repository layout
 
@@ -110,6 +129,9 @@ Step-by-step instructions: **[docs/en/getting-started.md](docs/en/getting-starte
 │   ├── en/                       ← hardware description, getting started
 │   ├── zh/                       ← 硬件说明、快速上手
 │   └── images/
+├── firmware/
+│   ├── Template/                 ← application, FOC control, board code, Keil MDK and GCC projects
+│   └── Firmware/                 ← GD32F30x standard peripheral library and CMSIS
 └── hardware/
     ├── project/                  ← LCEDA Pro (EasyEDA Pro) project file (.epro2) — schematic + PCB source
     ├── schematic/                ← schematic (PDF)
@@ -126,6 +148,7 @@ To open the design source, install **LCEDA Pro (嘉立创EDA专业版)** and imp
 | --- | --- | --- |
 | Hardware description | [docs/en/hardware.md](docs/en/hardware.md) | [docs/zh/hardware.md](docs/zh/hardware.md) |
 | Getting started | [docs/en/getting-started.md](docs/en/getting-started.md) | [docs/zh/getting-started.md](docs/zh/getting-started.md) |
+| Firmware GCC build & flash guide | — | [firmware/Template/GCC_project/README.md](firmware/Template/GCC_project/README.md) |
 | Product datasheet V1.0 | — | [PDF](hardware/datasheet/ZFOCEVB_LV24_V1_Datasheet_V1.0_zh-CN.pdf) |
 | Schematic | [PDF](hardware/schematic/SCH_ZFOCEVB_LV24_V1_2026-12-07.pdf) | [PDF](hardware/schematic/SCH_ZFOCEVB_LV24_V1_2026-12-07.pdf) |
 | PCB drawings | [PDF](hardware/pcb/PCB_ZFOCEVB_LV24_V1_2026-12-07.pdf) | [PDF](hardware/pcb/PCB_ZFOCEVB_LV24_V1_2026-12-07.pdf) |
@@ -136,9 +159,9 @@ To open the design source, install **LCEDA Pro (嘉立创EDA专业版)** and imp
 | | |
 | --- | --- |
 | Hardware V1.0 | Released — files in this repository |
-| Sensorless FOC firmware | Complete |
-| Sensored FOC firmware (KTH5502) | In development |
-| Firmware and FOTA host tool | Maintained by the author in separate repositories |
+| Sensorless FOC firmware | Released — source in `firmware/`, tag `V0.1` |
+| Sensored FOC firmware (KTH5502) | In development (the encoder driver sources are included but not yet part of the build) |
+| FOTA host tool | Not yet published; the released firmware streams JustFloat waveforms that any compatible host can display |
 
 ## Custom design services
 
@@ -153,7 +176,7 @@ If you need a production-grade driver module rather than a development board, ta
 
 ## License
 
-To be announced. Until a `LICENSE` file is added to this repository, all rights to the hardware design files, documentation and photographs are reserved by the author.
+To be announced. Until a `LICENSE` file is added to this repository, all rights to the hardware design files, firmware, documentation and photographs are reserved by the author. The firmware bundles third-party code under the BSD 3-clause license (GigaDevice GD32F30x firmware library, Arm CMSIS); its license notices are retained in the source files.
 
 ## Author
 
