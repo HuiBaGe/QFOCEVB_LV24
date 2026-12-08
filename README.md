@@ -103,12 +103,47 @@ Step-by-step instructions: **[docs/en/getting-started.md](docs/en/getting-starte
 
 ## Firmware
 
-[`firmware/`](firmware/) contains the sensorless FOC firmware for the GD32F303 (released as tag `V0.1`):
+[`firmware/`](firmware/) contains the **sensorless FOC firmware** for the GD32F303 (released as tag `V0.1`). A sliding-mode observer (SMO) with a normalised PLL estimates the rotor position, so no encoder is needed: the motor starts in I/F open-loop mode and is handed over to closed-loop operation through a dual-DQ projection. The speed is set with the on-board potentiometer, and four waveform channels are streamed over UART.
 
-- **Algorithm** — a sliding-mode observer (SMO) with a normalized PLL estimates the rotor angle. The motor starts in I/F open-loop mode (rotor alignment → ramp → dual-DQ projection switch) and then runs closed-loop. The current loop and the observer run at 20 kHz; the speed loop and the state machine run every 1 ms.
-- **Control and protection** — the speed is set by the on-board potentiometer `R7`. Software protection covers over-current, bus over-/under-voltage and over-temperature; the `TIMER0` break input (PB12) handles the hardware comparator; an independent watchdog resets the MCU if the main loop stalls.
-- **Waveform output** — `USART0` (PB6 TX, PB7 RX) streams four channels as JustFloat frames at 4 000 000 baud: `ia`, `ib`, `ic` and `observer.theta`.
-- **Layout** — `firmware/Template/` holds the application (`app/`), the FOC control code (`foc/`), the board support (`src/board/`) and the two projects (`Keil5_project/`, `GCC_project/`); `firmware/Firmware/` holds the GD32F30x standard peripheral library and CMSIS.
+### What the firmware does
+
+- **Algorithm** — rotor alignment → I/F ramp → dual-DQ projection switch → closed-loop run, then a controlled deceleration back to idle. The PWM is centre-aligned at 20 kHz with 300 ns dead time; the current loops and the observer run once per PWM period, the speed loop and the state machine every 1 ms.
+- **Control** — d-axis and q-axis current PI loops whose gains come from the motor model, a speed PI loop and acceleration / deceleration ramps. The potentiometer `R7` sets the target speed: 0.5 – 2.5 V maps linearly to the speed range, and below 0.4 V the motor stops.
+- **Protection** — software trips for over-current, bus over-voltage, bus under-voltage and over-temperature (inverter NTC and internal MCU sensor); the hardware comparator acts through the `TIMER0` break input (PB12); an independent watchdog resets the MCU if the main loop stalls. Faults are latched and reported as a fault code.
+- **Waveform output** — `USART0` (PB6 TX, PB7 RX) streams four channels as JustFloat frames at 4 000 000 baud — `ia`, `ib`, `ic` and `observer.theta` — for serial plotters such as VOFA+.
+- **Diagnostics** — the run-time state (`g_motor_ctrl`, `g_speed_pot`, `g_adc_meas`) is held in `volatile` variables, so it can be watched in a debugger or sampled with J-Scope.
+
+### Software structure
+
+```text
+firmware/
+├── Template/
+│   ├── main.c, gd32f30x_it.c, systick.c   ← application entry, interrupt handlers, time base
+│   ├── app/                 ← application layer: app, app_dev (UART DMA queues, scope frames, break handler),
+│   │                           speed_pot, systime
+│   ├── foc/                 ← control layer: motor_ctrl (state machine, cascaded loops), foc_smo (SMO + PLL),
+│   │                           foc_if (I/F start-up), foc_pi, foc_svpwm, foc_transform, foc_math and
+│   │                           foc_config.h — all motor and algorithm parameters
+│   ├── src/board/           ← board layer: ZF_EVB_L24V1 (pins, PWM, ADC, UART), adcMeas, NTC table
+│   ├── src/encoder/         ← KTH5502 encoder driver — sensored FOC in development, not yet in the build
+│   ├── Keil5_project/       ← Keil MDK project (ARM Compiler 6) and J-Link user tools
+│   └── GCC_project/         ← Makefile, linker script, startup file, build.bat / download.bat
+└── Firmware/                ← driver layer: GD32F30x standard peripheral library and CMSIS
+```
+
+### Measured waveforms
+
+Captured with VOFA+ over the UART stream (JustFloat, 4 000 000 baud). Channels: `I0 = ia`, `I1 = ib`, `I2 = ic`, `I3 = observer.theta`.
+
+Three-phase currents — rotor alignment, I/F ramp, projection switch, then closed-loop running:
+
+![Three-phase currents: alignment, I/F ramp, projection switch and closed-loop run](docs/images/waveform_phase_currents.png)
+
+Electrical angle estimated by the SMO (`observer.theta`, a sawtooth from 0 to 2π):
+
+![Electrical angle estimated by the SMO observer](docs/images/waveform_smo_theta.png)
+
+### Build, flash and configure
 
 | What | How |
 | --- | --- |
@@ -119,6 +154,21 @@ Step-by-step instructions: **[docs/en/getting-started.md](docs/en/getting-starte
 
 Both projects are configured for `GD32F303RC` (256 KB Flash / 48 KB RAM, the same memory size as the board's GD32F303CCT6). Code comments are partly bilingual (Chinese / English) and partly Chinese only; the GCC guide is in Chinese.
 
+### Fault codes
+
+`g_motor_ctrl.fault` is a bit mask. A latched fault makes the user LED blink at 5 Hz; turning the potentiometer below 0.4 V clears it.
+
+| Code | Meaning | Typical action |
+| --- | --- | --- |
+| `0x01` | Over-current / hardware break | Check the phase order, lower the current-loop bandwidth or the start-up current, check `PROTECT_OVERCURRENT_TRIP_A` and the trimmer `VR1` |
+| `0x02` / `0x04` | Bus over-voltage / under-voltage | Check the supply, or reduce the deceleration (regeneration raises the bus voltage) |
+| `0x08` | Open-loop lost sync / stall | Increase `IF_START_CURRENT_A` or reduce `IF_OPENLOOP_ACCELERATION_RPM_PER_S` |
+| `0x10` | Start-up failed (observer not converged) | Check `Rs`, `L`, `psi_f` and the phase order, raise the switch speed or tune the SMO / PLL |
+| `0x20` | Closed-loop lost sync | Reduce the acceleration / deceleration, retune the speed loop, check `SPEED_LOOP_OUTPUT_LIMIT_A` |
+| `0x40` | Over-temperature | Check the cooling; see `g_adc_meas.inverter_temperature_decic` / `mcu_temperature_c` |
+
+Commissioning a new motor — motor parameters, static self-check, phase order, open-loop ramp and switch, closed-loop tuning — is described step by step in **[docs/en/firmware.md](docs/en/firmware.md)**.
+
 ## Repository layout
 
 ```
@@ -126,8 +176,8 @@ Both projects are configured for `GD32F303RC` (256 KB Flash / 48 KB RAM, the sam
 ├── README.md                     ← this file
 ├── README.zh-CN.md               ← 中文说明
 ├── docs/
-│   ├── en/                       ← hardware description, getting started
-│   ├── zh/                       ← 硬件说明、快速上手
+│   ├── en/                       ← hardware description, getting started, firmware guide
+│   ├── zh/                       ← 硬件说明、快速上手、固件指南
 │   └── images/
 ├── firmware/
 │   ├── Template/                 ← application, FOC control, board code, Keil MDK and GCC projects
@@ -148,6 +198,7 @@ To open the design source, install **LCEDA Pro (嘉立创EDA专业版)** and imp
 | --- | --- | --- |
 | Hardware description | [docs/en/hardware.md](docs/en/hardware.md) | [docs/zh/hardware.md](docs/zh/hardware.md) |
 | Getting started | [docs/en/getting-started.md](docs/en/getting-started.md) | [docs/zh/getting-started.md](docs/zh/getting-started.md) |
+| Firmware guide (algorithm, commissioning, fault codes) | [docs/en/firmware.md](docs/en/firmware.md) | [docs/zh/firmware.md](docs/zh/firmware.md) |
 | Firmware GCC build & flash guide | — | [firmware/Template/GCC_project/README.md](firmware/Template/GCC_project/README.md) |
 | Product datasheet V1.0 | — | [PDF](hardware/datasheet/ZFOCEVB_LV24_V1_Datasheet_V1.0_zh-CN.pdf) |
 | Schematic | [PDF](hardware/schematic/SCH_ZFOCEVB_LV24_V1_2026-12-07.pdf) | [PDF](hardware/schematic/SCH_ZFOCEVB_LV24_V1_2026-12-07.pdf) |

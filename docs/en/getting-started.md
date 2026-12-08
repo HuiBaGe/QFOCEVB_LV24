@@ -72,6 +72,7 @@ For example, a trimmer voltage of 1.94 V corresponds to a trip level of about 10
 2. Connect the USB-TTL adapter to `H2`: adapter **RX ← PB6 (USART0_TX, pin 7)**, adapter **TX → PB7 (USART0_RX, pin 5)**, GND to pin 3. **3.3 V levels only.**
 3. Open the serial port in a JustFloat-compatible host such as VOFA+ (4 000 000 baud, 8N1). The firmware streams four channels: `ia`, `ib`, `ic` and `observer.theta`.
 4. The speed is set with the on-board potentiometer `R7`: below 0.4 V the motor is stopped (a latched fault is cleared as well), from 0.5 V it starts, and 0.5 – 2.5 V maps linearly to the speed range. The user LED blinks at 1 Hz when everything is normal and at 5 Hz when a fault is latched.
+5. To run a different motor, follow the commissioning guide in [firmware.md](firmware.md#6-commissioning-a-new-motor).
 
 ## 7. Connecting a KTH5502 encoder (sensored FOC, in development)
 

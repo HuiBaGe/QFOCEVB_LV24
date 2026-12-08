@@ -103,12 +103,45 @@ flowchart LR
 
 ## 固件
 
-[`firmware/`](firmware/) 是本板的 GD32F303 无感 FOC 固件（已发布标签 `V0.1`）：
+[`firmware/`](firmware/) 是本板的 **GD32F303 无感 FOC 固件**（已发布标签 `V0.1`）。它用滑模观测器（SMO）+ 归一化 PLL 估算转子位置，无需编码器：电机以 I/F 开环方式起动，通过双 DQ 轴投影切换切入闭环运行。转速由板载电位计设定，并通过 UART 输出 4 通道波形。
 
-- **算法** —— 滑模观测器（SMO）+ 归一化 PLL 估算转子电角度；电机以 I/F 开环方式起动（转子定位 → 开环加速 → 双 DQ 轴投影切换），然后切入闭环运行。电流环与观测器以 20kHz 运行，速度环与状态机每 1ms 运行一次。
-- **控制与保护** —— 转速由板载电位计 `R7` 设定。软件保护包括过流、母线过压 / 欠压、过温；硬件比较器接入 `TIMER0` 刹车输入（PB12）；独立看门狗在主循环卡死时复位 MCU。
-- **波形输出** —— `USART0`（PB6 TX、PB7 RX）以 4000000 波特率按 JustFloat 帧输出 4 个通道：`ia`、`ib`、`ic`、`observer.theta`。
-- **目录结构** —— `firmware/Template/` 为应用层（`app/`）、FOC 控制算法（`foc/`）、板级支持（`src/board/`）和两个工程（`Keil5_project/`、`GCC_project/`）；`firmware/Firmware/` 为 GD32F30x 标准外设库与 CMSIS。
+### 固件功能
+
+- **算法** —— 转子定位 → I/F 强拖 → 双 DQ 轴投影切换 → 闭环运行，停机时按斜率减速到静止。PWM 为 20kHz 中心对齐、死区 300ns；电流环与观测器每个 PWM 周期运行一次，速度环与状态机每 1ms 运行一次。
+- **控制** —— d 轴 / q 轴电流 PI（增益由电机模型计算），速度 PI 以及加减速斜率。电位计 `R7` 设定目标转速：0.5 – 2.5V 线性对应转速范围，低于 0.4V 停机。
+- **保护** —— 软件过流、母线过压、母线欠压、过温（逆变器 NTC 与 MCU 内部温度传感器）保护；硬件比较器经 `TIMER0` 刹车输入（PB12）起作用；主循环卡死时由独立看门狗复位 MCU。故障会锁存，并以故障码形式给出。
+- **波形输出** —— `USART0`（PB6 TX、PB7 RX）以 4000000 波特率按 JustFloat 帧输出 4 个通道 —— `ia`、`ib`、`ic`、`observer.theta` —— 可用 VOFA+ 等上位机查看。
+- **诊断** —— 运行状态（`g_motor_ctrl`、`g_speed_pot`、`g_adc_meas`）保存在 `volatile` 变量中，可用调试器 Watch 或 J-Scope 观察。
+
+### 软件结构
+
+```text
+firmware/
+├── Template/
+│   ├── main.c、gd32f30x_it.c、systick.c   ← 应用入口、中断处理、时基
+│   ├── app/                 ← 应用层：app、app_dev（UART DMA 队列、波形帧、刹车处理）、speed_pot、systime
+│   ├── foc/                 ← 控制层：motor_ctrl（状态机、双闭环）、foc_smo（SMO + PLL）、foc_if（I/F 起动）、
+│   │                           foc_pi、foc_svpwm、foc_transform、foc_math，以及 foc_config.h（全部电机与算法参数）
+│   ├── src/board/           ← 板级层：ZF_EVB_L24V1（引脚、PWM、ADC、UART）、adcMeas、NTC 表
+│   ├── src/encoder/         ← KTH5502 编码器驱动 —— 有感 FOC 开发中，尚未加入编译
+│   ├── Keil5_project/       ← Keil MDK 工程（ARM Compiler 6）与 J-Link 工具脚本
+│   └── GCC_project/         ← Makefile、链接脚本、启动文件、build.bat / download.bat
+└── Firmware/                ← 驱动层：GD32F30x 标准外设库与 CMSIS
+```
+
+### 实测波形
+
+用 VOFA+ 通过 UART 波形流采集（JustFloat，波特率 4000000）。通道：`I0 = ia`、`I1 = ib`、`I2 = ic`、`I3 = observer.theta`。
+
+三相电流 —— 转子定位、I/F 强拖、投影切换，然后闭环运行：
+
+![三相电流：定位、I/F 强拖、投影切换与闭环运行](docs/images/waveform_phase_currents.png)
+
+SMO 估算的电角度（`observer.theta`，0 ~ 2π 的锯齿波）：
+
+![SMO 估算的电角度](docs/images/waveform_smo_theta.png)
+
+### 编译、烧录与配置
 
 | 事项 | 做法 |
 | --- | --- |
@@ -119,6 +152,21 @@ flowchart LR
 
 两个工程均按 `GD32F303RC` 配置（256KB Flash / 48KB RAM，与板上 GD32F303CCT6 的存储容量相同）。代码注释部分为中英双语、部分仅中文；GCC 说明文档为中文。
 
+### 故障码
+
+`g_motor_ctrl.fault` 是一个位图。故障锁存时用户 LED 以 5Hz 快闪；把电位计拧到 0.4V 以下即可清除。
+
+| 故障码 | 含义 | 常见处置 |
+| --- | --- | --- |
+| `0x01` | 过流 / 硬件刹车 | 查相序、降低电流环带宽或启动电流、核对 `PROTECT_OVERCURRENT_TRIP_A` 与板上 VR1 刹车电位器 |
+| `0x02` / `0x04` | 过压 / 欠压 | 查母线供电或放宽减速度（减速反灌抬升母线） |
+| `0x08` | 开环失步 / 堵转 | 加大 `IF_START_CURRENT_A` 或降低 `IF_OPENLOOP_ACCELERATION_RPM_PER_S` |
+| `0x10` | 起动未收敛 | 核对 `Rs / L / psi_f` 与电流相序，提高切换转速或微调 SMO / PLL |
+| `0x20` | 闭环失步 | 降加减速斜率、调速度环 PI、检查带载限流 `SPEED_LOOP_OUTPUT_LIMIT_A` |
+| `0x40` | 过温 | 查散热及 `g_adc_meas.inverter_temperature_decic` / `mcu_temperature_c` |
+
+新电机调试（填写电机参数、静态自检、核对相序、强拖与切换、闭环整定）的分步说明见 **[docs/zh/firmware.md](docs/zh/firmware.md)**。
+
 ## 仓库结构
 
 ```
@@ -126,8 +174,8 @@ flowchart LR
 ├── README.md                     ← English
 ├── README.zh-CN.md               ← 本文件
 ├── docs/
-│   ├── en/                       ← Hardware description, getting started
-│   ├── zh/                       ← 硬件说明、快速上手
+│   ├── en/                       ← Hardware description, getting started, firmware guide
+│   ├── zh/                       ← 硬件说明、快速上手、固件指南
 │   └── images/                   ← 图片
 ├── firmware/
 │   ├── Template/                 ← 应用层、FOC 控制算法、板级代码，Keil MDK 与 GCC 工程
@@ -148,6 +196,7 @@ flowchart LR
 | --- | --- | --- |
 | 硬件说明 | [docs/zh/hardware.md](docs/zh/hardware.md) | [docs/en/hardware.md](docs/en/hardware.md) |
 | 快速上手 | [docs/zh/getting-started.md](docs/zh/getting-started.md) | [docs/en/getting-started.md](docs/en/getting-started.md) |
+| 固件指南（算法、新电机调试、故障码） | [docs/zh/firmware.md](docs/zh/firmware.md) | [docs/en/firmware.md](docs/en/firmware.md) |
 | 固件 GCC 编译与烧录说明 | [firmware/Template/GCC_project/README.md](firmware/Template/GCC_project/README.md) | — |
 | 产品规格书 V1.0 | [PDF](hardware/datasheet/ZFOCEVB_LV24_V1_Datasheet_V1.0_zh-CN.pdf) | — |
 | 原理图 | [PDF](hardware/schematic/SCH_ZFOCEVB_LV24_V1_2026-12-07.pdf) | [PDF](hardware/schematic/SCH_ZFOCEVB_LV24_V1_2026-12-07.pdf) |
