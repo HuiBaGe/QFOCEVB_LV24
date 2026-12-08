@@ -6,8 +6,10 @@
 
 > ZFOCEVB_LV24 is an open-source hardware FOC (Field-Oriented Control) development board for three-phase PMSM / BLDC motors: 7–24 V input, up to 5 A output, GD32F303 + EG2124A + NC008NDG power stage, three-shunt current sensing, hardware over-current protection and reverse-polarity protection. It is built for learning, teaching and rapid prototyping of **sensorless and sensored FOC**.
 
+<!-- Images are referenced through jsDelivr (cdn.jsdelivr.net/gh/<owner>/<repo>@main/...) so that GitHub serves them through its image proxy (camo.githubusercontent.com): direct links to raw.githubusercontent.com are unreachable on some networks. The image files themselves live in docs/images/. -->
+
 <p align="center">
-  <img src="docs/images/board-top.jpg" alt="ZFOCEVB_LV24 board (top view)" width="640">
+  <img src="https://cdn.jsdelivr.net/gh/HuiBaGe/ZFOCEVB_LV24@main/docs/images/board-top.jpg" alt="ZFOCEVB_LV24 board (top view)" width="640">
 </p>
 <p align="center"><i>ZFOCEVB_LV24 V1.0 board, top view</i></p>
 
@@ -85,7 +87,7 @@ Seen from the top of the board, pin 1 is the **upper-left** pin — the end next
 > **Note on the CAN pins** — the net labels on the schematic read `PA12_CANRX` and `PA11_CANTX`, but according to the GD32F303 datasheet **PA11 is CAN0_RX and PA12 is CAN0_TX**. Wire your CAN transceiver to the port pins listed in the table above.
 
 <p align="center">
-  <img src="docs/images/header-pinout-bottom.png" alt="GPIO header pinout, bottom view" width="420">
+  <img src="https://cdn.jsdelivr.net/gh/HuiBaGe/ZFOCEVB_LV24@main/docs/images/header-pinout-bottom.png" alt="GPIO header pinout, bottom view" width="420">
 </p>
 <p align="center"><i>Header pinout printed on the bottom silkscreen (bottom view, V1.0 prototype)</i></p>
 
@@ -137,11 +139,11 @@ Captured with VOFA+ over the UART stream (JustFloat, 4 000 000 baud). Channels: 
 
 Three-phase currents — rotor alignment, I/F ramp, projection switch, then closed-loop running:
 
-![Three-phase currents: alignment, I/F ramp, projection switch and closed-loop run](docs/images/waveform_phase_currents.png)
+![Three-phase currents: alignment, I/F ramp, projection switch and closed-loop run](https://cdn.jsdelivr.net/gh/HuiBaGe/ZFOCEVB_LV24@main/docs/images/waveform_phase_currents.png)
 
 Electrical angle estimated by the SMO (`observer.theta`, a sawtooth from 0 to 2π):
 
-![Electrical angle estimated by the SMO observer](docs/images/waveform_smo_theta.png)
+![Electrical angle estimated by the SMO observer](https://cdn.jsdelivr.net/gh/HuiBaGe/ZFOCEVB_LV24@main/docs/images/waveform_smo_theta.png)
 
 ### Build, flash and configure
 

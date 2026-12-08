@@ -6,8 +6,10 @@
 
 > ZFOCEVB_LV24 是一款开源硬件的 FOC（磁场定向控制）电机开发板，适用于三相 PMSM / BLDC 电机：7–24 V 输入、最大 5 A 输出，GD32F303 + EG2124A + NC008NDG 功率级，三电阻电流采样，带硬件过流保护和防反接保护。面向**无感 FOC 与有感 FOC** 的学习、教学与快速原型开发。
 
+<!-- 图片通过 jsDelivr（cdn.jsdelivr.net/gh/<owner>/<repo>@main/…）引用，这样 GitHub 会经由它的图片代理（camo.githubusercontent.com）加载：部分网络无法访问 raw.githubusercontent.com。图片文件本身保存在 docs/images/。 -->
+
 <p align="center">
-  <img src="docs/images/board-top.jpg" alt="ZFOCEVB_LV24 开发板正面" width="640">
+  <img src="https://cdn.jsdelivr.net/gh/HuiBaGe/ZFOCEVB_LV24@main/docs/images/board-top.jpg" alt="ZFOCEVB_LV24 开发板正面" width="640">
 </p>
 <p align="center"><i>ZFOCEVB_LV24 V1.0 开发板，正面</i></p>
 
@@ -85,7 +87,7 @@ flowchart LR
 > **关于 CAN 引脚的说明** —— 原理图上的网络标签写作 `PA12_CANRX` 和 `PA11_CANTX`，但按 GD32F303 数据手册，**PA11 是 CAN0_RX，PA12 是 CAN0_TX**。外接 CAN 收发器时请以上表列出的端口引脚为准。
 
 <p align="center">
-  <img src="docs/images/header-pinout-bottom.png" alt="GPIO 排针定义，背面视图" width="420">
+  <img src="https://cdn.jsdelivr.net/gh/HuiBaGe/ZFOCEVB_LV24@main/docs/images/header-pinout-bottom.png" alt="GPIO 排针定义，背面视图" width="420">
 </p>
 <p align="center"><i>背面丝印上的排针定义（背面视图，V1.0 样机）</i></p>
 
@@ -135,11 +137,11 @@ firmware/
 
 三相电流 —— 转子定位、I/F 强拖、投影切换，然后闭环运行：
 
-![三相电流：定位、I/F 强拖、投影切换与闭环运行](docs/images/waveform_phase_currents.png)
+![三相电流：定位、I/F 强拖、投影切换与闭环运行](https://cdn.jsdelivr.net/gh/HuiBaGe/ZFOCEVB_LV24@main/docs/images/waveform_phase_currents.png)
 
 SMO 估算的电角度（`observer.theta`，0 ~ 2π 的锯齿波）：
 
-![SMO 估算的电角度](docs/images/waveform_smo_theta.png)
+![SMO 估算的电角度](https://cdn.jsdelivr.net/gh/HuiBaGe/ZFOCEVB_LV24@main/docs/images/waveform_smo_theta.png)
 
 ### 编译、烧录与配置
 
