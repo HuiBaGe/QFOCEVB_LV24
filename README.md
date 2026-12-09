@@ -17,6 +17,7 @@
 
 - **Hardware and firmware in one repository** — schematic, PCB drawings, the LCEDA Pro (EasyEDA Pro) project file, BOM, datasheet and the sensorless FOC firmware source are all here.
 - **Sensorless FOC firmware included** — sliding-mode observer + PLL, I/F start-up, speed set by the on-board potentiometer (Keil MDK and GCC projects). Sensored FOC with a KTH5502 magnetic encoder (16-bit, SPI / I²C) is in development.
+- **Ready for learning FOC on your own** — the companion 3505 motor runs as soon as the firmware is flashed, and the basics — current sampling, current reconstruction and PWM generation — are already debugged, so you can concentrate on the algorithms. See [Who it is for and what is included](#who-it-is-for-and-what-is-included).
 - **Complete signal chain** — three 2 mΩ low-side shunts with 14.24× differential amplifiers (IA, IB, IBUS), bus-voltage and three phase-voltage sensing, NTC board-temperature sensing and an on-board speed potentiometer.
 - **Protected power stage** — low-side reverse-polarity protection with a MOSFET (no diode drop), a hardware over-current comparator whose threshold is set by a trim potentiometer, and an RC snubber across every MOSFET.
 - **Easy to debug** — 4-pin SWD header, a UART that streams JustFloat waveforms (4 channels at 4 Mbps) to hosts such as VOFA+, a 6-pin PWM header for a logic analyzer, and IA / IB / IBUS test points.
@@ -28,7 +29,7 @@
 | --- | --- |
 | Input voltage | 7 – 24 V (2S – 5S LiPo, 12 V systems) |
 | Max output current | 5 A (make sure the board is adequately cooled) |
-| Motor | Three-phase PMSM / BLDC; typically 42-series (NEMA 17 frame) motors, 24 V / 30 W; the default parameters of the included firmware match a 3505 motor |
+| Motor | Three-phase PMSM / BLDC; typically 42-series (NEMA 17 frame) motors, 24 V / 30 W; the companion 3505 motor is recommended — the firmware defaults match it |
 | MCU | GD32F303CCT6 — Cortex®-M4 @ 120 MHz, 256 KB Flash / 48 KB RAM, LQFP-48 |
 | Gate driver | EG2124A three-phase half-bridge driver, 12 V supply, bootstrap high sides |
 | Power stage | 6 × NC008NDG NMOS (30 V, 6.4 mΩ) + 1 × NC008NDG for reverse-polarity protection |
@@ -148,6 +149,8 @@ Firmware V0.1 was tuned on the author's **3505** BLDC motor; the default paramet
 | Inductance `MOTOR_INDUCTANCE_D_H` / `MOTOR_INDUCTANCE_Q_H` | 30 µH / 33 µH |
 | Flux linkage `MOTOR_FLUX_LINKAGE_WB` | 9.14 × 10⁻⁴ Wb |
 
+**The same 3505 motor is recommended as a companion to the board.** After you flash the firmware from this repository it runs without any parameter change — just turn the potentiometer — so you can start learning from its current and observer waveforms.
+
 To use another motor, change these parameters and retune, as described in the [firmware guide](docs/en/firmware.md#6-commissioning-a-new-motor).
 
 ### Measured waveforms
@@ -232,6 +235,13 @@ To open the design source, install **LCEDA Pro (嘉立创EDA专业版)** and imp
 | Sensorless FOC firmware | Released — source in `firmware/`, tag `V0.1` |
 | Sensored FOC firmware (KTH5502) | In development (the encoder driver sources are included but not yet part of the build) |
 | FOTA host tool | Not yet published; the released firmware streams JustFloat waveforms that any compatible host can display |
+
+## Who it is for and what is included
+
+QFOCEVB_LV24 is meant for people who enjoy learning FOC and want to study it on their own — for self-study, FOC algorithm debugging and rewriting the algorithms.
+
+- **Already debugged** — the basics, i.e. current sampling, current reconstruction and PWM generation, are debugged in the firmware and perform well, so you can focus on the algorithms.
+- **Not included** — no FOC tutorials, FOC training or code walkthroughs are offered.
 
 ## Custom design services
 

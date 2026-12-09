@@ -8,7 +8,7 @@
 | --- | --- |
 | QFOCEVB_LV24 board | Hardware V1.0 |
 | DC power supply | 7 – 24 V (2S – 5S LiPo or a 12 V adapter); a current-limited lab supply is recommended |
-| Motor | Three-phase PMSM / BLDC, typically a 42-series (NEMA 17 frame) 24 V / 30 W motor; the default parameters of the included firmware match a 3505 motor |
+| Motor | Three-phase PMSM / BLDC, typically a 42-series (NEMA 17 frame) 24 V / 30 W motor; the companion 3505 motor is recommended — the firmware defaults match it |
 | SWD debugger | J-Link or compatible, 4-wire SWD |
 | USB-TTL adapter | 3.3 V levels, for the UART waveform stream (4 000 000 baud) |
 | Host software | Any JustFloat-compatible serial plotter, for example VOFA+ — live waveforms |

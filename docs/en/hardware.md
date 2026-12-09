@@ -356,7 +356,7 @@ QFOCEVB_LV24 is a development board for research and learning. If you need the f
 | Hardware V1.0 | 2026-12-07 | First open-source release of the schematic and PCB |
 | Datasheet V1.0 | 2026-09-20 | Product datasheet (Chinese) |
 | Firmware V0.1 | 2026-12-08 | Sensorless FOC firmware (source, Keil MDK and GCC projects); documentation aligned with the firmware — `BRKI` corrected to active high |
-| Docs | 2026-12-09 | Project renamed to **QFOCEVB_LV24** (rebranding): repository, documentation and image links updated. The files under `hardware/` and the firmware source keep their existing names until the next export and firmware release. Reference motor (3505) of the firmware documented |
+| Docs | 2026-12-09 | Project renamed to **QFOCEVB_LV24** (rebranding): repository, documentation and image links updated. The files under `hardware/` and the firmware source keep their existing names until the next export and firmware release. Reference motor (3505) of the firmware documented, with the companion-motor recommendation and the statement of who the board is for and what is not included |
 
 Notes for V1.0:
 

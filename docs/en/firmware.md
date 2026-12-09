@@ -171,7 +171,7 @@ Once in `state == 4`, sweep the potentiometer across low, medium and high speeds
 
 Defaults of `foc/foc_config.h` as shipped — they are the author's values for their reference motor (3505) and bench supply, not universal settings.
 
-Reference motor — the author's **3505** BLDC motor, on which firmware V0.1 was tuned. The default motor parameters match it:
+Reference motor — the author's **3505** BLDC motor, on which firmware V0.1 was tuned. The default motor parameters match it, so the same motor is recommended as a companion to the board: after flashing, it runs without any parameter change — just turn the potentiometer:
 
 ![The author's 3505 reference motor](../images/motor-3505.png)
 
