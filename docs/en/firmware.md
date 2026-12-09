@@ -76,7 +76,7 @@ Both projects select the device `GD32F303RC`. The board uses the `GD32F303CCT6`,
 
 ## 4. Running the motor
 
-1. **Before the first start**: the default parameters are the author's test-motor values. Enter your motor's parameters (step 1 of the commissioning guide) and use a current-limited supply.
+1. **Before the first start**: the default parameters are the values of the author's reference motor (3505). Enter your motor's parameters (step 1 of the commissioning guide) and use a current-limited supply.
 2. Power the board with the potentiometer turned down (below 0.4 V). The user LED blinks at 1 Hz when the controller is fault-free and at 5 Hz when a fault is latched.
 3. Turn the potentiometer up. From 0.5 V the controller starts the motor; 0.5 – 2.5 V maps linearly from the minimum closed-loop speed (`IF_SWITCH_SPEED_RPM`, 2000 rpm by default) to `SPEED_MAX_RPM` (10 000 rpm by default).
 4. Turn the potentiometer back below 0.4 V to stop the motor. This also clears a latched fault.
@@ -104,7 +104,7 @@ All motor and algorithm parameters live in `firmware/Template/foc/foc_config.h`.
 
 ### Step 1: Enter the motor and protection parameters
 
-1. **Motor parameters** (section 1):
+1. **Motor parameters** (section 1; the values of the reference 3505 motor are listed in section 8):
    - `MOTOR_POLE_PAIRS`: pole pairs `P`
    - `SPEED_MAX_RPM`: target maximum mechanical speed
    - `MOTOR_RESISTANCE_OHM`: phase resistance `Rs = R_LL / 2` (measure the line-to-line resistance and divide by 2)
@@ -169,7 +169,11 @@ Once in `state == 4`, sweep the potentiometer across low, medium and high speeds
 
 ## 8. Parameters at a glance
 
-Defaults of `foc/foc_config.h` as shipped — they are the author's values for their test motor and bench supply, not universal settings.
+Defaults of `foc/foc_config.h` as shipped — they are the author's values for their reference motor (3505) and bench supply, not universal settings.
+
+Reference motor — the author's **3505** BLDC motor, on which firmware V0.1 was tuned. The default motor parameters match it:
+
+![The author's 3505 reference motor](../images/motor-3505.png)
 
 | Group | Parameter | Default | Meaning |
 | --- | --- | --- | --- |

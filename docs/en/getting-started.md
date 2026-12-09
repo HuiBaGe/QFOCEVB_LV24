@@ -8,7 +8,7 @@
 | --- | --- |
 | QFOCEVB_LV24 board | Hardware V1.0 |
 | DC power supply | 7 – 24 V (2S – 5S LiPo or a 12 V adapter); a current-limited lab supply is recommended |
-| Motor | Three-phase PMSM / BLDC, typically a 42-series (NEMA 17 frame) 24 V / 30 W motor |
+| Motor | Three-phase PMSM / BLDC, typically a 42-series (NEMA 17 frame) 24 V / 30 W motor; the default parameters of the included firmware match a 3505 motor |
 | SWD debugger | J-Link or compatible, 4-wire SWD |
 | USB-TTL adapter | 3.3 V levels, for the UART waveform stream (4 000 000 baud) |
 | Host software | Any JustFloat-compatible serial plotter, for example VOFA+ — live waveforms |
@@ -56,7 +56,7 @@ Power the board from its own supply and use pin 4 only as the debugger's target-
 - **Keil MDK** — open `firmware/Template/Keil5_project/Project.uvprojx` (target `GD32F303_FOC`; needs ARM Compiler 6 and the GigaDevice GD32F30x DFP), build, then download with your debugger.
 - **GCC** — run `firmware/Template/GCC_project/build.bat` (arm-none-eabi-gcc and GNU make); `build.bat flash` programs `build\Project.hex` with a J-Link. Details: [firmware/Template/GCC_project/README.md](../../firmware/Template/GCC_project/README.md) (中文).
 
-The firmware is a single image that starts at `0x08000000` — there is no bootloader. Before the first start, open `firmware/Template/foc/foc_config.h` and enter the parameters of your motor (pole pairs, phase resistance, inductance, flux linkage); the defaults are the author's test-motor values.
+The firmware is a single image that starts at `0x08000000` — there is no bootloader. Before the first start, open `firmware/Template/foc/foc_config.h` and enter the parameters of your motor (pole pairs, phase resistance, inductance, flux linkage); the defaults are the values of the author's reference motor (3505).
 
 ## 5. Setting the over-current threshold
 

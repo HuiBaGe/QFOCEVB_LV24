@@ -28,7 +28,7 @@
 | --- | --- |
 | 输入电压 | 7 – 24 V（覆盖 2S – 5S 锂电池及 12 V 供电系统） |
 | 最大输出电流 | 5 A（请保证充分散热） |
-| 适配电机 | 三相 PMSM / BLDC，典型适配 42 系列（NEMA 17 尺寸）24 V / 30 W 电机 |
+| 适配电机 | 三相 PMSM / BLDC，典型适配 42 系列（NEMA 17 尺寸）24 V / 30 W 电机；附带固件的默认参数对应 3505 电机 |
 | 主控 | GD32F303CCT6 —— Cortex®-M4，主频 120 MHz，256KB Flash / 48KB RAM，LQFP-48 |
 | 栅极驱动器 | EG2124A 三相半桥驱动，12 V 供电，高边自举 |
 | 功率级 | 6 × NC008NDG NMOS（30V / 6.4mΩ）+ 1 × NC008NDG 防反接 |
@@ -105,7 +105,7 @@ flowchart LR
 
 ## 固件
 
-[`firmware/`](firmware/) 是本板的 **GD32F303 无感 FOC 固件**（已发布标签 `V0.1`）。它用滑模观测器（SMO）+ 归一化 PLL 估算转子位置，无需编码器：电机以 I/F 开环方式起动，通过双 DQ 轴投影切换切入闭环运行。转速由板载电位计设定，并通过 UART 输出 4 通道波形。
+[`firmware/`](firmware/) 是本板的 **GD32F303 无感 FOC 固件**（已发布标签 `V0.1`）。它用滑模观测器（SMO）+ 归一化 PLL 估算转子位置，无需编码器：电机以 I/F 开环方式起动，通过双 DQ 轴投影切换切入闭环运行。转速由板载电位计设定，并通过 UART 输出 4 通道波形。固件用作者的一颗 **3505** 无刷电机调试，默认参数与这颗电机匹配。
 
 ### 固件功能
 
@@ -131,6 +131,23 @@ firmware/
 └── Firmware/                ← 驱动层：GD32F30x 标准外设库与 CMSIS
 ```
 
+### 参考电机
+
+固件 V0.1 用作者的 **3505** 无刷电机调试，`foc_config.h` 中的默认参数与这颗电机匹配：
+
+<p align="center">
+  <img src="https://cdn.jsdelivr.net/gh/HuiBaGe/QFOCEVB_LV24@main/docs/images/motor-3505.png" alt="3505 电机" width="220">
+</p>
+
+| 参数 | `foc_config.h` 默认值 |
+| --- | --- |
+| 极对数 `MOTOR_POLE_PAIRS` | 9 |
+| 相电阻 `MOTOR_RESISTANCE_OHM` | 0.083 Ω |
+| 电感 `MOTOR_INDUCTANCE_D_H` / `MOTOR_INDUCTANCE_Q_H` | 30 µH / 33 µH |
+| 磁链 `MOTOR_FLUX_LINKAGE_WB` | 9.14 × 10⁻⁴ Wb |
+
+换用其它电机时，需要按[固件指南](docs/zh/firmware.md#6-新电机调试五步法)修改这些参数并重新整定。
+
 ### 实测波形
 
 用 VOFA+ 通过 UART 波形流采集（JustFloat，波特率 4000000）。通道：`I0 = ia`、`I1 = ib`、`I2 = ic`、`I3 = observer.theta`。
@@ -149,7 +166,7 @@ SMO 估算的电角度（`observer.theta`，0 ~ 2π 的锯齿波）：
 | --- | --- |
 | 用 Keil MDK 编译 | 打开 `firmware/Template/Keil5_project/Project.uvprojx`（目标 `GD32F303_FOC`，ARM Compiler 6，需安装 GigaDevice GD32F30x DFP），编译后用调试器下载 |
 | 用 GCC 编译 | 运行 `firmware/Template/GCC_project/build.bat`（arm-none-eabi-gcc + GNU make）；`build.bat flash` 用 J-Link 烧录 hex。说明见 [GCC_project/README.md](firmware/Template/GCC_project/README.md) |
-| 适配你的电机 | 在 `firmware/Template/foc/foc_config.h` 中填写极对数、相电阻、电感和磁链 —— 默认值是作者测试电机的参数 |
+| 适配你的电机 | 在 `firmware/Template/foc/foc_config.h` 中填写极对数、相电阻、电感和磁链 —— 默认值对应作者的 3505 参考电机 |
 | 调速电位计 | 低于 0.4V：停机并清除锁存故障；达到 0.5V：启动；0.5 – 2.5V 线性对应转速范围 |
 
 两个工程均按 `GD32F303RC` 配置（256KB Flash / 48KB RAM，与板上 GD32F303CCT6 的存储容量相同）。代码注释部分为中英双语、部分仅中文；GCC 说明文档为中文。

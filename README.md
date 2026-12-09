@@ -28,7 +28,7 @@
 | --- | --- |
 | Input voltage | 7 – 24 V (2S – 5S LiPo, 12 V systems) |
 | Max output current | 5 A (make sure the board is adequately cooled) |
-| Motor | Three-phase PMSM / BLDC; typically 42-series (NEMA 17 frame) motors, 24 V / 30 W |
+| Motor | Three-phase PMSM / BLDC; typically 42-series (NEMA 17 frame) motors, 24 V / 30 W; the default parameters of the included firmware match a 3505 motor |
 | MCU | GD32F303CCT6 — Cortex®-M4 @ 120 MHz, 256 KB Flash / 48 KB RAM, LQFP-48 |
 | Gate driver | EG2124A three-phase half-bridge driver, 12 V supply, bootstrap high sides |
 | Power stage | 6 × NC008NDG NMOS (30 V, 6.4 mΩ) + 1 × NC008NDG for reverse-polarity protection |
@@ -105,7 +105,7 @@ Step-by-step instructions: **[docs/en/getting-started.md](docs/en/getting-starte
 
 ## Firmware
 
-[`firmware/`](firmware/) contains the **sensorless FOC firmware** for the GD32F303 (released as tag `V0.1`). A sliding-mode observer (SMO) with a normalised PLL estimates the rotor position, so no encoder is needed: the motor starts in I/F open-loop mode and is handed over to closed-loop operation through a dual-DQ projection. The speed is set with the on-board potentiometer, and four waveform channels are streamed over UART.
+[`firmware/`](firmware/) contains the **sensorless FOC firmware** for the GD32F303 (released as tag `V0.1`). A sliding-mode observer (SMO) with a normalised PLL estimates the rotor position, so no encoder is needed: the motor starts in I/F open-loop mode and is handed over to closed-loop operation through a dual-DQ projection. The speed is set with the on-board potentiometer, and four waveform channels are streamed over UART. The firmware was tuned on the author's **3505** BLDC motor, and its default parameters match that motor.
 
 ### What the firmware does
 
@@ -133,6 +133,23 @@ firmware/
 └── Firmware/                ← driver layer: GD32F30x standard peripheral library and CMSIS
 ```
 
+### Reference motor
+
+Firmware V0.1 was tuned on the author's **3505** BLDC motor; the default parameters in `foc_config.h` match that motor:
+
+<p align="center">
+  <img src="https://cdn.jsdelivr.net/gh/HuiBaGe/QFOCEVB_LV24@main/docs/images/motor-3505.png" alt="3505 motor" width="220">
+</p>
+
+| Parameter | `foc_config.h` default |
+| --- | --- |
+| Pole pairs `MOTOR_POLE_PAIRS` | 9 |
+| Phase resistance `MOTOR_RESISTANCE_OHM` | 0.083 Ω |
+| Inductance `MOTOR_INDUCTANCE_D_H` / `MOTOR_INDUCTANCE_Q_H` | 30 µH / 33 µH |
+| Flux linkage `MOTOR_FLUX_LINKAGE_WB` | 9.14 × 10⁻⁴ Wb |
+
+To use another motor, change these parameters and retune, as described in the [firmware guide](docs/en/firmware.md#6-commissioning-a-new-motor).
+
 ### Measured waveforms
 
 Captured with VOFA+ over the UART stream (JustFloat, 4 000 000 baud). Channels: `I0 = ia`, `I1 = ib`, `I2 = ic`, `I3 = observer.theta`.
@@ -151,7 +168,7 @@ Electrical angle estimated by the SMO (`observer.theta`, a sawtooth from 0 to 2�
 | --- | --- |
 | Build with Keil MDK | Open `firmware/Template/Keil5_project/Project.uvprojx` (target `GD32F303_FOC`, ARM Compiler 6, GigaDevice GD32F30x DFP), build, then download with your debugger |
 | Build with GCC | Run `firmware/Template/GCC_project/build.bat` (arm-none-eabi-gcc + GNU make); `build.bat flash` programs the hex with a J-Link. Guide (中文): [GCC_project/README.md](firmware/Template/GCC_project/README.md) |
-| Adapt to your motor | Enter the pole pairs, phase resistance, inductance and flux linkage in `firmware/Template/foc/foc_config.h` — the defaults are the author's test-motor values |
+| Adapt to your motor | Enter the pole pairs, phase resistance, inductance and flux linkage in `firmware/Template/foc/foc_config.h` — the defaults match the author's 3505 reference motor |
 | Speed potentiometer | Below 0.4 V: motor stopped and latched faults cleared; from 0.5 V: motor running; 0.5 – 2.5 V maps linearly to the speed range |
 
 Both projects are configured for `GD32F303RC` (256 KB Flash / 48 KB RAM, the same memory size as the board's GD32F303CCT6). Code comments are partly bilingual (Chinese / English) and partly Chinese only; the GCC guide is in Chinese.

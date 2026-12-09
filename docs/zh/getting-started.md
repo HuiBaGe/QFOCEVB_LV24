@@ -8,7 +8,7 @@
 | --- | --- |
 | QFOCEVB_LV24 开发板 | 硬件 V1.0 |
 | 直流电源 | 7 – 24 V（2S – 5S 锂电池或 12 V 适配器），建议带限流功能|
-| 电机 | 三相 PMSM / BLDC，典型为 42 系列（NEMA 17 尺寸）24 V / 30 W|
+| 电机 | 三相 PMSM / BLDC，典型为 42 系列（NEMA 17 尺寸）24 V / 30 W；附带固件的默认参数对应 3505 电机|
 | SWD 调试器|J-Link 等，4 线 SWD|
 | USB-TTL 模块|3.3 V 电平，用于读取 UART 波形数据（波特率 4000000）|
 | 上位机软件|任意支持 JustFloat 协议的串口波形软件，如 VOFA+，用于观测波形|
@@ -56,7 +56,7 @@
 - **Keil MDK** —— 打开 `firmware/Template/Keil5_project/Project.uvprojx`（目标 `GD32F303_FOC`，需要 ARM Compiler 6 和 GigaDevice GD32F30x DFP），编译后用调试器下载。
 - **GCC** —— 运行 `firmware/Template/GCC_project/build.bat`（需要 arm-none-eabi-gcc 和 GNU make）；`build.bat flash` 用 J-Link 烧录 `build\Project.hex`。详见 [firmware/Template/GCC_project/README.md](../../firmware/Template/GCC_project/README.md)。
 
-固件是从 `0x08000000` 起始的单一镜像，没有 bootloader。首次启动前，请打开 `firmware/Template/foc/foc_config.h` 填写你所用电机的参数（极对数、相电阻、电感、磁链）；默认值是作者测试电机的参数。
+固件是从 `0x08000000` 起始的单一镜像，没有 bootloader。首次启动前，请打开 `firmware/Template/foc/foc_config.h` 填写你所用电机的参数（极对数、相电阻、电感、磁链）；默认值是作者参考电机（3505）的参数。
 
 ## 5. 设定过流阈值
 
