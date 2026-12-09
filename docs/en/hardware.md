@@ -1,8 +1,8 @@
-# ZFOCEVB_LV24 — Hardware description
+# QFOCEVB_LV24 — Hardware description
 
 [← Back to README](../../README.md) | [中文版](../zh/hardware.md)
 
-This document describes how the ZFOCEVB_LV24 V1.0 hardware works: every function block, the complete pin map, the design formulas you need when writing firmware, and the PCB and mechanical data. All values below are taken from the schematic and the BOM in this repository.
+This document describes how the QFOCEVB_LV24 V1.0 hardware works: every function block, the complete pin map, the design formulas you need when writing firmware, and the PCB and mechanical data. All values below are taken from the schematic and the BOM in this repository.
 
 ![Schematic overview](../images/schematic.png)
 
@@ -329,9 +329,9 @@ For current-waveform measurements, connect the probe tip to the signal test poin
 
 ## Related product: ZF-FOC-CORE
 
-ZFOCEVB_LV24 is a development board for research and learning. If you need the following production-grade features, take a look at the author's **ZF-FOC-CORE** driver module:
+QFOCEVB_LV24 is a development board for research and learning. If you need the following production-grade features, take a look at the author's **ZF-FOC-CORE** driver module:
 
-| Feature | ZFOCEVB_LV24 (development board) | ZF-FOC-CORE (product module) |
+| Feature | QFOCEVB_LV24 (development board) | ZF-FOC-CORE (product module) |
 | --- | --- | --- |
 | Positioning | Open-source board for learning and development | Production-grade driver module |
 | Input voltage | 7 – 24 V | 7 – 32 V |
@@ -356,6 +356,7 @@ ZFOCEVB_LV24 is a development board for research and learning. If you need the f
 | Hardware V1.0 | 2026-12-07 | First open-source release of the schematic and PCB |
 | Datasheet V1.0 | 2026-09-20 | Product datasheet (Chinese) |
 | Firmware V0.1 | 2026-12-08 | Sensorless FOC firmware (source, Keil MDK and GCC projects); documentation aligned with the firmware — `BRKI` corrected to active high |
+| Docs | 2026-12-09 | Project renamed to **QFOCEVB_LV24** (rebranding): repository, documentation and image links updated. The files under `hardware/` and the firmware source keep their existing names until the next export and firmware release |
 
 Notes for V1.0:
 

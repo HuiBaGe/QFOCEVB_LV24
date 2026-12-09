@@ -1,4 +1,4 @@
-# Getting started with ZFOCEVB_LV24
+# Getting started with QFOCEVB_LV24
 
 [← Back to README](../../README.md) | [中文版](../zh/getting-started.md)
 
@@ -6,7 +6,7 @@
 
 | Item | Description |
 | --- | --- |
-| ZFOCEVB_LV24 board | Hardware V1.0 |
+| QFOCEVB_LV24 board | Hardware V1.0 |
 | DC power supply | 7 – 24 V (2S – 5S LiPo or a 12 V adapter); a current-limited lab supply is recommended |
 | Motor | Three-phase PMSM / BLDC, typically a 42-series (NEMA 17 frame) 24 V / 30 W motor |
 | SWD debugger | J-Link or compatible, 4-wire SWD |

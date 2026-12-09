@@ -110,7 +110,7 @@ All motor and algorithm parameters live in `firmware/Template/foc/foc_config.h`.
    - `MOTOR_RESISTANCE_OHM`: phase resistance `Rs = R_LL / 2` (measure the line-to-line resistance and divide by 2)
    - `MOTOR_INDUCTANCE_D_H` / `MOTOR_INDUCTANCE_Q_H`: phase inductance `L = L_LL / 2` (set `Ld = Lq` for surface-mounted PM motors)
    - `MOTOR_FLUX_LINKAGE_WB`: PM flux linkage `psi_f ≈ 5.513 / (P × Kv)`, or spin the motor by hand, measure the line-to-line back-EMF peak-to-peak value `Vpp` and the electrical frequency `fe`, and compute `psi_f = Vpp / (2 × √3 × 2π × fe)`
-2. **Protection limits** (section 5): set `PROTECT_OVERVOLTAGE_V`, `PROTECT_UNDERVOLTAGE_V` and `PROTECT_OVERCURRENT_TRIP_A` to match your supply and motor. ZFOCEVB_LV24 is rated for 5 A — check these values and the speed loop's current limit `SPEED_LOOP_OUTPUT_LIMIT_A` against that.
+2. **Protection limits** (section 5): set `PROTECT_OVERVOLTAGE_V`, `PROTECT_UNDERVOLTAGE_V` and `PROTECT_OVERCURRENT_TRIP_A` to match your supply and motor. QFOCEVB_LV24 is rated for 5 A — check these values and the speed loop's current limit `SPEED_LOOP_OUTPUT_LIMIT_A` against that.
 3. **Conservative start-up current** (section 2): start with `IF_ALIGN_CURRENT_A` and `IF_START_CURRENT_A` at about 15 % – 25 % of the rated current.
 
 ### Step 2: Static power-up self-check

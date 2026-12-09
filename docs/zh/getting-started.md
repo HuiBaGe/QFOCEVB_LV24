@@ -1,4 +1,4 @@
-# ZFOCEVB_LV24 — 快速上手
+# QFOCEVB_LV24 — 快速上手
 
 [← 返回 README](../../README.zh-CN.md) | [English](../en/getting-started.md)
 
@@ -6,7 +6,7 @@
 
 | 物品 | 说明 |
 | --- | --- |
-| ZFOCEVB_LV24 开发板 | 硬件 V1.0 |
+| QFOCEVB_LV24 开发板 | 硬件 V1.0 |
 | 直流电源 | 7 – 24 V（2S – 5S 锂电池或 12 V 适配器），建议带限流功能|
 | 电机 | 三相 PMSM / BLDC，典型为 42 系列（NEMA 17 尺寸）24 V / 30 W|
 | SWD 调试器|J-Link 等，4 线 SWD|

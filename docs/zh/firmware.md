@@ -108,7 +108,7 @@ firmware/
    - `MOTOR_RESISTANCE_OHM`：相电阻 `Rs = R_LL / 2`（万用表或电桥测任意两相，再除以 2）
    - `MOTOR_INDUCTANCE_D_H` / `MOTOR_INDUCTANCE_Q_H`：相电感 `L = L_LL / 2`（表贴式电机取相同值）
    - `MOTOR_FLUX_LINKAGE_WB`：永磁磁链 `psi_f ≈ 5.513 / (P × Kv)`；或手转电机，测出线反电势峰峰值 `Vpp` 和电频率 `fe`，按 `psi_f = Vpp / (2 × √3 × 2π × fe)` 计算
-2. **保护限值**（第 5 节）：按电源和电机设置 `PROTECT_OVERVOLTAGE_V`、`PROTECT_UNDERVOLTAGE_V`、`PROTECT_OVERCURRENT_TRIP_A`。ZFOCEVB_LV24 的额定电流是 5A —— 请对照它核对这些值，以及速度环的电流限幅 `SPEED_LOOP_OUTPUT_LIMIT_A`。
+2. **保护限值**（第 5 节）：按电源和电机设置 `PROTECT_OVERVOLTAGE_V`、`PROTECT_UNDERVOLTAGE_V`、`PROTECT_OVERCURRENT_TRIP_A`。QFOCEVB_LV24 的额定电流是 5A —— 请对照它核对这些值，以及速度环的电流限幅 `SPEED_LOOP_OUTPUT_LIMIT_A`。
 3. **保守的起动电流**（第 2 节）：`IF_ALIGN_CURRENT_A`、`IF_START_CURRENT_A` 先设小，约为额定电流的 15%～25%。
 
 ### 第 2 步：静止上电自检
