@@ -322,9 +322,9 @@ For current-waveform measurements, connect the probe tip to the signal test poin
 - **Current sampling** — the shunts are in the low-side legs, so sample `OPIA`, `OPIB` and `OPIBUS` while the low-side MOSFETs are conducting (for example with an ADC trigger from the timer at the centre of the PWM period). The third phase current is `IC = IBUS − IA − IB`.
 - **Conversions** — `I [A] = (V_ADC − 1.65) / 0.02848`; `V_bus [V] = 21 × V_ADC`.
 - **Over-current** — PB12 (`BRKI`) goes high when the comparator trips. The reference firmware enables the `TIMER0` break input on this pin (`BKIN`, `TIMER_BREAK_POLARITY_HIGH`, input pull-down), so the timer hardware switches the PWM off immediately and the break interrupt latches an over-current fault.
-- **UART** — `USART0`: TX on PB6 (H2 pin 7), RX on PB7 (H2 pin 5), 3.3 V TTL levels. The reference firmware streams four JustFloat channels (`ia`, `ib`, `ic`, `observer.theta`) on this port at 4 000 000 baud.
-- **Encoder (sensored FOC)** — the KTH5502 magnetic encoder is wired to the GPIO header: 3.3 V (H2 pin 1 or 18), GND (pin 3 or 20), and either SPI0 — NSS PA15 (pin 15), SCK PB3 (pin 13), MISO PB4 (pin 11), MOSI PB5 (pin 9) — or I²C0 — SCL PB8 (pin 16), SDA PB9 (pin 14).
-- **Speed setting** — read the potentiometer on PB0 (`ASPEED`); the reference firmware maps 0.5 – 2.5 V linearly to the speed range and stops the motor below 0.4 V.
+- **UART** — `USART0`: TX on PB6 (H2 pin 7), RX on PB7 (H2 pin 5), 3.3 V TTL levels. The sensored FOC firmware streams four JustFloat channels (`ia`, `ib`, `ic`, `theta_e_rad`) on this port at 4 000 000 baud.
+- **Encoder (sensored FOC)** — the KTH5502 magnetic encoder is wired to the GPIO header: 3.3 V (H2 pin 1 or 18), GND (pin 3 or 20), and SPI0 in 3-wire mode — NSS PA15 (pin 15), SCK PB3 (pin 13), DATA on PB4 (pin 11); the chip's SDI and SDO share one line, so MOSI (PB5) is not used. The chip also supports I²C0 (SCL PB8, pin 16; SDA PB9, pin 14), which the firmware of this repository does not use.
+- **Speed setting** — read the potentiometer on PB0 (`ASPEED`); the firmware maps 0.5 – 2.5 V linearly to the speed range and stops the motor below 0.4 V.
 - **SPI0 and I²C0** use the remapped pin positions of the GD32F303 (PB3 – PB5 / PA15 and PB8 / PB9).
 
 ## Related product: ZF-FOC-CORE
@@ -336,9 +336,8 @@ QFOCEVB_LV24 is a development board for research and learning. If you need the f
 | Positioning | Open-source board for learning and development | Production-grade driver module |
 | Input voltage | 7 – 24 V | 7 – 32 V |
 | Output current | 5 A | 20 A continuous / 40 A peak |
-| FOC firmware | Open source (sensorless released, sensored in development) | Commercial firmware |
-| Sensored FOC (encoder) | In development (KTH5502 on the GPIO header, SPI / I²C) | Sensorless |
-| Motor-parameter auto-identification | — | Supported (about 5 s) |
+| FOC firmware | Open source (sensorless released as V0.1; sensored on the branch `main-sensored-foc`) | Commercial firmware |
+| Sensored FOC (encoder) | KTH5502 on the GPIO header (3-wire SPI): encoder calibration, speed and position control | Sensorless |
 | Start against wind-milling | — | Supported |
 | Phase-loss / stall / bus-current limiting | — | Supported |
 | Firmware OTA update | — | Supported (mini-program firmware centre, AES128) |
@@ -356,6 +355,7 @@ QFOCEVB_LV24 is a development board for research and learning. If you need the f
 | Hardware V1.0 | 2026-12-07 | First open-source release of the schematic and PCB |
 | Datasheet V1.0 | 2026-09-20 | Product datasheet (Chinese) |
 | Firmware V0.1 | 2026-12-08 | Sensorless FOC firmware (source, Keil MDK and GCC projects); documentation aligned with the firmware — `BRKI` corrected to active high |
+| Sensored firmware | 2026-12-15 | Sensored FOC firmware on the branch `main-sensored-foc` (KTH5502 on SPI0, encoder calibration, speed and position control); encoder wiring of the documentation changed to 3-wire SPI |
 | Docs | 2026-12-09 | Project renamed to **QFOCEVB_LV24** (rebranding): repository, documentation and image links updated. The files under `hardware/` and the firmware source keep their existing names until the next export and firmware release. Reference motor (3505) of the firmware documented, with the companion-motor recommendation and the statement of who the board is for and what is not included |
 
 Notes for V1.0:

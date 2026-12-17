@@ -22,6 +22,7 @@
 #
 # 与 Keil 编译选项的对应关系写在下面各个变量的上一行。详细说明见 README.md。
 #
+#
 # Windows: make 在 PATH 里找得到 sh.exe 就用 sh, 否则用 cmd.exe, 两种都能编译
 #         (Git Bash / cmd / 双击 build.bat 行为一致); Linux / macOS 用 sh。
 # 注意: make 里行尾注释前面的空格属于变量值 ("X := a   # 注释" 的值是 "a   "), 会让路径拆成两个词、
@@ -56,13 +57,16 @@ C_SOURCES := \
   $(TOP)/app/app.c \
   $(TOP)/app/speed_pot.c \
   $(TOP)/app/app_dev.c \
+  $(TOP)/app/app_request.c \
   $(TOP)/app/systime.c \
   $(TOP)/systick.c \
   $(TOP)/src/board/ZF_EVB_L24V1.c \
   $(TOP)/src/board/adcMeas.c \
+  $(TOP)/src/encoder/kth5502.c \
+  $(TOP)/src/encoder/kth5502_bus.c \
   $(TOP)/foc/motor_ctrl.c \
-  $(TOP)/foc/foc_if.c \
-  $(TOP)/foc/foc_smo.c \
+  $(TOP)/foc/foc_enc.c \
+  $(TOP)/foc/foc_enc_calib.c \
   $(TOP)/foc/foc_svpwm.c \
   $(TOP)/foc/foc_transform.c \
   $(TOP)/foc/foc_math.c \
@@ -74,6 +78,7 @@ C_SOURCES := \
   $(FW)/GD32F30x_standard_peripheral/Source/gd32f30x_misc.c \
   $(FW)/GD32F30x_standard_peripheral/Source/gd32f30x_pmu.c \
   $(FW)/GD32F30x_standard_peripheral/Source/gd32f30x_rcu.c \
+  $(FW)/GD32F30x_standard_peripheral/Source/gd32f30x_spi.c \
   $(FW)/GD32F30x_standard_peripheral/Source/gd32f30x_timer.c \
   $(FW)/GD32F30x_standard_peripheral/Source/gd32f30x_usart.c \
   $(FW)/GD32F30x_standard_peripheral/Source/gd32f30x_exti.c \
@@ -108,7 +113,8 @@ C_INCLUDES := -I$(FW)/CMSIS \
               -I$(TOP) \
               -I$(TOP)/app \
               -I$(TOP)/foc \
-              -I$(TOP)/src/board
+              -I$(TOP)/src/board \
+              -I$(TOP)/src/encoder
 # Optim = 2 是 -O1 (另加 oTime 时间优先)。这里默认 -O2: 中断里是浮点控制环, -O2 更快也更小。
 # 实测 (电流环中断 TIMER0_UP_IRQHandler 能走到的代码): -O2 + LTO 约 1350 条指令, -O1 + LTO 约 1700 条,
 # 不开 LTO 约 1800 条; text 段 17.5 KB / 18.1 KB / 19.7 KB。要和 Keil 的选项一样用 make OPT=-O1
@@ -171,8 +177,10 @@ endif
 ifeq ($(HOST_SH),posix)
   MAKE_DIR = mkdir -p $(BUILD_DIR)
   RM_DIR   = rm -rf $(BUILD_DIR)
-  # Git Bash 里 "cmd /c" 的 /c 会被当成路径改写, 要写成 //c
-  RUN_BAT  = cmd //c download.bat
+  # Git Bash 里 "cmd /c" 的 /c 会被当成路径改写, 要写成 //c; sh 再把 //c 还原成 /c。
+  # download.bat 必须加引号: 不带引号 / 不带 && 的"简单"配方行, mingw32-make 不经过 sh 而是直接启动 cmd,
+  # //c 原样传过去 (cmd 不认), cmd 进入交互模式后立刻退出, 没有下载却返回成功
+  RUN_BAT  = cmd //c "download.bat"
 else
   MAKE_DIR = if not exist "$(BUILD_DIR)" mkdir "$(BUILD_DIR)"
   RM_DIR   = rmdir /s /q $(BUILD_DIR)
@@ -216,6 +224,11 @@ $(BUILD_DIR):
 	$(MAKE_DIR)
 
 $(OBJECTS): $(FLAGS_FILE)
+
+# syscalls.o 不参与链接期优化: 开 LTO 时, 只被非 LTO 的 newlib (libg_nano.a / libnosys.a) 引用的符号
+# (_write / _read / _close ...) 会被 LTO 丢弃, 一旦固件里用了 printf 等库函数, 链接就报
+# "undefined reference to `_write'"。这几个函数只是薄封装, 不需要跨文件内联 | syscalls.o is built without LTO
+$(BUILD_DIR)/syscalls.o: CFLAGS := $(filter-out -flto,$(CFLAGS))
 
 $(BUILD_DIR)/%.o: %.c | $(BUILD_DIR)
 	@echo CC  $<

@@ -5,7 +5,7 @@
  * \layer 板级层 (src/board/) | Board Layer (src/board/)
  *
  * 采样与发波时序 | Fast-loop timing (20kHz center-aligned PWM, peak update IRQ):
- *   TIMER0_UP -> SW-trigger ADC -> wait 6us -> latch raw ADC -> app_execute_adc_isr() -> write shadow CCR
+ *   TIMER0_UP -> SW-trigger ADC -> 读编码器一帧 (与 ADC 转换并行) -> latch raw ADC -> app_execute_adc_isr() -> write shadow CCR
  * DMA 通道 | DMA mapping: ADC0 = DMA0_CH0 (circular), USART0_TX = DMA0_CH3, USART0_RX = DMA0_CH4
  */
 #include "app_dev.h"
@@ -19,6 +19,7 @@
 #include "motor_ctrl.h"
 #include "defines.h"
 #include "systime.h"
+#include "kth5502.h"
 
 #define BOARD_TIMER_VALLEY_WINDOW_TICKS (2u * (TIMER_CLOCK_HZ / 1000000u)) /* 谷值判定窗口 2us [ticks] | Valley window */
 #define BOARD_ADC_WAIT_COUNTER_TICKS (6u * (TIMER_CLOCK_HZ / 1000000u))    /* ADC 等待 6us [ticks] | ADC wait (> 5.07us) */
@@ -35,11 +36,15 @@ static void zf_evb_l24v1_gpio_init(void)
     gpio_init(BOARD_DEBUG_IO2_PORT, GPIO_MODE_OUT_PP, GPIO_OSPEED_50MHZ, BOARD_DEBUG_IO2_PIN);
 #endif
 
-    /* UART0 (PB6/PB7 remap) + 保留 SWD 释放 JTAG (必须在其它 remap 之后调用) | Remap UART0 & SWD-only */
+    /* UART0 (PB6/PB7 remap) + 编码器 SPI0 重映射 (PA15/PB3/PB4), 再保留 SWD 释放 JTAG
+     * (JTAG 引脚要等 SWJ_CFG 写过之后才能当 GPIO / AF 用, 所以编码器引脚在关 JTAG 之后再初始化)
+     * | Remap UART0 & SPI0, then SWD-only (JTAG pins become usable only after SWJ_CFG) */
     gpio_pin_remap_config(GPIO_USART0_REMAP, ENABLE);
+    gpio_pin_remap_config(GPIO_SPI0_REMAP, ENABLE);
     gpio_pin_remap_config(GPIO_SWJ_SWDPENABLE_REMAP, ENABLE);
     gpio_init(BOARD_UART0_PORT, GPIO_MODE_AF_PP, GPIO_OSPEED_50MHZ, BOARD_UART0_TX_PIN);
     gpio_init(BOARD_UART0_PORT, GPIO_MODE_IPU, GPIO_OSPEED_50MHZ, BOARD_UART0_RX_PIN);
+    zf_evb_l24v1_encoder_init();
 
     /* PWM 6 路互补输出 (TIMER0 CH0/1/2 & CH0N/1N/2N) | 6-ch complementary PWM */
     gpio_init(BOARD_PWM_HIGH_SIDE_PORT, GPIO_MODE_AF_PP, GPIO_OSPEED_50MHZ, BOARD_PWM_PHASE_A_HIGH_PIN);
@@ -160,6 +165,39 @@ static void zf_evb_l24v1_uart_init(void)
     usart_interrupt_enable(USART0, USART_INT_IDLE);
 }
 
+/* 编码器 SPI0 与三根信号线 | Encoder SPI0 and its three lines (called with JTAG already disabled)
+ *   NSS/PA15  GPIO 推挽输出, 空闲高 (SPI 用软件 NSS 模式, PA15 不归外设管)
+ *   SCK/PB3   平时 AF 推挽 (Mode 3 空闲高); 命令字节那一小段时间由总线层切成 GPIO 输出
+ *   DATA/PB4  平时上拉输入 (芯片回数据); 命令字节期间由总线层切成 GPIO 输出 */
+void zf_evb_l24v1_encoder_init(void)
+{
+    spi_parameter_struct spi_config;
+
+    rcu_periph_clock_enable(RCU_SPI0);
+    spi_i2s_deinit(BOARD_ENC_SPI);
+
+    /* 先写好输出锁存再切输出, 避免上电毛刺: NSS / SCK 空闲为高 | Preload latches: NSS & SCK idle high */
+    BOARD_ENC_CSN_HIGH();
+    gpio_init(BOARD_ENC_CSN_PORT, GPIO_MODE_OUT_PP, GPIO_OSPEED_50MHZ, BOARD_ENC_CSN_PIN);
+    GPIO_BOP(BOARD_ENC_SCK_PORT) = BOARD_ENC_SCK_PIN;
+    gpio_init(BOARD_ENC_SCK_PORT, GPIO_MODE_AF_PP, GPIO_OSPEED_50MHZ, BOARD_ENC_SCK_PIN);
+    gpio_init(BOARD_ENC_DATA_PORT, GPIO_MODE_IPU, GPIO_OSPEED_50MHZ, BOARD_ENC_DATA_PIN);
+
+    /* 主机全双工 + 软件 NSS (SWNSSEN = 1, SWNSS = 1), Mode 3 (CKPL = 1, CKPH = 1), 8 位, MSB 先发
+     * 全双工模式下硬件只在发送缓冲非空时出时钟: 写一个字节才收一个字节, 帧与帧之间时钟自然停住。
+     * MOSI (PB5) 没有接线, 发出去的哑元无影响 | Master, software NSS, mode 3 */
+    spi_struct_para_init(&spi_config);
+    spi_config.device_mode = SPI_MASTER;
+    spi_config.trans_mode = SPI_TRANSMODE_FULLDUPLEX;
+    spi_config.frame_size = SPI_FRAMESIZE_8BIT;
+    spi_config.nss = SPI_NSS_SOFT;
+    spi_config.endian = SPI_ENDIAN_MSB;
+    spi_config.clock_polarity_phase = SPI_CK_PL_HIGH_PH_2EDGE;
+    spi_config.prescale = BOARD_ENC_SPI_PRESCALE;
+    spi_init(BOARD_ENC_SPI, &spi_config);
+    spi_enable(BOARD_ENC_SPI);
+}
+
 static void zf_evb_l24v1_timer0_init(void)
 {
     timer_oc_parameter_struct oc_config;
@@ -218,7 +256,9 @@ static void zf_evb_l24v1_timer0_init(void)
     timer_primary_output_config(TIMER0, ENABLE);
     timer_interrupt_enable(TIMER0, TIMER_INT_UP);
 #if BOARD_BRAKE_INPUT_ENABLE
-    timer_interrupt_enable(TIMER0, TIMER_INT_BRK);
+    /* 刹车中断不在这里挂: 上电初始化期间刹车输入可能还没稳定 (为高时刹车事件会连续置位, 中断一直重入),
+     * 等快环真正打开桥臂输出之前再挂上 (zf_evb_l24v1_timer0_irq_handler)
+     * | The break IRQ is armed right before the bridge is enabled, not at init */
 #endif
     timer_interrupt_disable(TIMER0, TIMER_INT_CH0);
     timer_interrupt_disable(TIMER0, TIMER_INT_CH1);
@@ -341,7 +381,7 @@ static void zf_evb_l24v1_nvic_init(void)
     nvic_irq_enable(USART0_IRQn, 4, 0);        /* USART0 IDLE */
     nvic_irq_enable(TIMER0_UP_IRQn, 2, 0);     /* 20kHz 电流环 | Fast FOC loop */
 #if BOARD_BRAKE_INPUT_ENABLE
-    nvic_irq_enable(TIMER0_BRK_IRQn, 0, 0);    /* 硬件刹车 (最高优先级) | Hardware break (highest) */
+    nvic_irq_enable(TIMER0_BRK_IRQn, 0, 0);    /* 硬件刹车 (最高优先级); 中断使能位在开桥臂输出前才置位 | Hardware break (highest) */
 #endif
     __enable_irq();
 }
@@ -401,18 +441,31 @@ void zf_evb_l24v1_timer0_irq_handler(void)
     }
     else
     {
-        /* 延时打开桥臂: 等首拍占空比写入后再开输出, 复查运行态防止刹车打断后误开 | Delayed bridge enable */
+        /* 延时打开桥臂: 等首拍占空比写入后再开输出, 复查运行态防止刹车打断后误开
+         * 开输出之前先清刹车标志、挂刹车中断: 刹车输入此刻为高的话会立刻进刹车处理 (关输出并报过流),
+         * 下面的运行态复查就会不通过。刹车处理之后中断被关掉, 下一次开输出时在这里重新挂上
+         * | Delayed bridge enable; the break IRQ is (re)armed right before the outputs go on */
         if (g_motor_ctrl_pwm.enable_delay_count > 0U)
         {
             g_motor_ctrl_pwm.enable_delay_count--;
-            if ((g_motor_ctrl_pwm.enable_delay_count == 0U) && (motor_ctrl_is_running() != 0U))
+            if (g_motor_ctrl_pwm.enable_delay_count == 0U)
             {
-                BOARD_PWM_OUTPUT_ENABLE();
+#if BOARD_BRAKE_INPUT_ENABLE
+                timer_interrupt_flag_clear(TIMER0, TIMER_INT_FLAG_BRK);
+                timer_interrupt_enable(TIMER0, TIMER_INT_BRK);
+#endif
+                if (motor_ctrl_is_running() != 0U)
+                {
+                    BOARD_PWM_OUTPUT_ENABLE();
+                }
             }
         }
 
         systime_increment();
 
+        /* 编码器一帧约 11us, 紧跟 ADC 触发之后: 这段时间 ADC 正在转换 (5.07us), 回来时早已就绪
+         * 未就绪 (上电延时 / 芯片配置中) 时 sample 直接返回, 不占总线 | Encoder frame overlaps the ADC conversion */
+        kth5502_sample();
         zf_evb_l24v1_adc_wait_ready();
         g_adc_meas.current_channel0_adc = APP_DEV_GET_ADC_RAW(BOARD_ADC_INDEX_IA);
         g_adc_meas.current_channel1_adc = APP_DEV_GET_ADC_RAW(BOARD_ADC_INDEX_IB);

@@ -1,18 +1,22 @@
 /**
  * \file main.c
- * \brief 无感 FOC 主程序: 系统初始化与主循环任务调度 (1ms / UART TX / 100ms / 1s)
- *        Sensorless FOC main entry: system init & main-loop task scheduler
+ * \brief 有感 FOC 主程序: 系统初始化与主循环任务调度 (1ms / UART TX / 100ms / 1s)
+ *        Sensor-based FOC main entry: system init & main-loop task scheduler
  * \layer 应用层顶层 | Top of Application Layer
  *
  * 四层架构 | 4-Layer Architecture:
- *   应用层 | App     : main.c, gd32f30x_it.c, app/ (app, app_dev, speed_pot, systime)
- *   控制层 | Control : foc/ (motor_ctrl, foc_if, foc_smo, foc_pi, foc_svpwm, foc_transform, foc_math, motorCtrlPwm)
- *   板级层 | Board   : src/board/ (ZF_EVB_L24V1, adcMeas, ntc_10k_3380)
+ *   应用层 | App     : main.c, gd32f30x_it.c, app/ (app, app_dev, speed_pot, app_request, systime)
+ *   控制层 | Control : foc/ (motor_ctrl, foc_enc, foc_enc_calib, foc_pi, foc_svpwm, foc_transform, foc_math, motorCtrlPwm)
+ *   板级层 | Board   : src/board/ (ZF_EVB_L24V1, adcMeas, ntc_10k_3380), src/encoder/ (kth5502)
  *   驱动层 | Driver  : Firmware/ (GD32F30x SDK & CMSIS)
  *
  * 调用链 | Execution Flow:
- *   快环 20kHz : TIMER0_UP_IRQ -> zf_evb_l24v1_timer0_irq_handler -> app_execute_adc_isr -> motor_ctrl_isr -> SVPWM
- *   慢环主循环 : WDG feed -> motor_ctrl_task (1ms) -> app_dev_uart_tx_task -> 100ms (pot/temp/fault LED) -> 1s (heartbeat)
+ *   快环 20kHz : TIMER0_UP_IRQ -> zf_evb_l24v1_timer0_irq_handler -> kth5502_sample + app_execute_adc_isr -> motor_ctrl_isr -> SVPWM
+ *   慢环主循环 : WDG feed -> app_request_task -> motor_ctrl_task (1ms) -> app_dev_uart_tx_task -> 100ms (pot/temp/fault LED) -> 1s (heartbeat)
+ *
+ * 控制入口 | Control entry points:
+ *   电位计调速 (APP_SPEED_POT_ENABLE), C 接口 motor_ctrl_set_target / motor_ctrl_set_position / 编码器校准,
+ *   或调试器直接写请求信箱 g_app_request (见 app/app_request.h) | pot, C API, or the request mailbox
  */
 #include "gd32f30x.h"
 #include "systick.h"
@@ -20,6 +24,7 @@
 #include "app_dev.h"
 #include "app.h"
 #include "app_setup.h"
+#include "app_request.h"
 #include "speed_pot.h"
 #include "adcMeas.h"
 #include "motor_ctrl.h"
@@ -60,7 +65,7 @@ static void app_watchdog_init(void)
 /* 100ms 慢任务: 电位计调速 + 温度滤波与过温保护 + 故障 5Hz 快闪 | 100ms task: pot, temp/OT & fault blink */
 static void app_task_100ms(uint8_t *is_fault_led_on)
 {
-#if (APP_AUTO_START_ENABLE == 0)
+#if (APP_SPEED_POT_ENABLE != 0)
     speed_pot_task_100ms();
 #endif
 
@@ -87,10 +92,17 @@ static void app_task_100ms(uint8_t *is_fault_led_on)
 /* 1s 慢任务: 无故障时 LED 慢闪心跳 | 1s task: heartbeat LED when fault-free */
 static void app_task_1s(uint8_t *is_led_on)
 {
+    static uint8_t _count = 0;
     *is_led_on = (uint8_t)(!*is_led_on);
     if (motor_ctrl_get_fault() == 0U)
     {
         app_led_set(*is_led_on);
+    }
+    _count++;
+    if (_count >= 4)
+    {
+        _count = 4;
+        
     }
 }
 
@@ -111,11 +123,15 @@ int main(void)
     app_dev_init();
 
     BOARD_LED_ON();
-    for (volatile uint32_t delay_count = 0U; delay_count < 1000U; delay_count++) {}
+    for (volatile uint32_t delay_count = 0U; delay_count < 1000U; delay_count++)
+    {
+    }
     BOARD_LED_OFF();
 
 #if (APP_AUTO_START_ENABLE != 0)
-    for (volatile uint32_t delay_count = 0U; delay_count < 200000U; delay_count++) {}
+    for (volatile uint32_t delay_count = 0U; delay_count < 200000U; delay_count++)
+    {
+    }
     motor_ctrl_set_target(APP_AUTO_START_TARGET_RPM);
 #endif
 
@@ -127,6 +143,7 @@ int main(void)
         /* 仅在主循环喂狗 (主循环卡死即复位) | Feed watchdog in main loop only */
         FWDGT_CTL = FWDGT_KEY_RELOAD;
 
+        app_request_task(); /* 调试器 / 应用写 g_app_request 下发的命令 | Handle mailbox requests */
         motor_ctrl_task();
         app_dev_uart_tx_task();
 
@@ -136,6 +153,8 @@ int main(void)
             if (current_tick != last_tick)
             {
                 last_tick = current_tick;
+
+                app_task_1ms();
 
                 /* app_dev_uart_echo_test(); */ /* 串口收发队列联调回环开关 | Optional UART echo test */
 
@@ -158,6 +177,8 @@ int fputc(int ch, FILE *stream)
 {
     (void)stream;
     usart_data_transmit(USART0, (uint8_t)ch);
-    while (RESET == usart_flag_get(USART0, USART_FLAG_TBE)) {}
+    while (RESET == usart_flag_get(USART0, USART_FLAG_TBE))
+    {
+    }
     return ch;
 }

@@ -7,6 +7,7 @@
 #include "app_dev.h"
 #include "gd32f30x.h"
 #include "motor_ctrl.h"
+#include "systime.h"
 #include <string.h>
 
 #define APP_SCOPE_JUSTFLOAT_TAIL_BITS (0x7F800000u) /* JustFloat 帧尾 (+Inf, LE: 00 00 80 7F) */
@@ -14,11 +15,21 @@
 volatile app_uart_t g_app_uart = {0};
 volatile app_adc_raw_t g_app_adc_raw = {0};
 volatile app_scope_log_t g_app_scope = {0};
+volatile uint16_t g_app_break_count = 0U;       /* 刹车中断次数 (只在桥臂输出使能期间才会进) | Break ISR count */
+volatile uint16_t g_app_break_fault_count = 0U; /* 其中锁存为过流的次数 | Breaks latched as OC */
+volatile uint32_t g_app_break_tick = 0U;        /* 最近一次刹车时的 PWM 周期计数 | Tick of the last break */
+volatile uint32_t g_app_reset_flags = 0U;       /* 本次复位的原因 (RCU_RSTSCK 标志位) | Reset cause of this boot */
 
 void app_dev_init(void)
 {
     /* 在开中断之前先写帧尾位模式 (写整型 .buf 避免 float 隐式转换) | Set JustFloat tail before IRQ enable */
     g_app_scope.scope_buf[APP_SCOPE_LOG_BUF_LEN - 1u].buf = APP_SCOPE_JUSTFLOAT_TAIL_BITS;
+
+    /* 记下本次复位的原因再清标志 (位定义见 RCU_RSTSCK_xxx: 外部引脚 / 上电 / 软件 / 看门狗...)
+     * | Latch the reset cause of this boot, then clear the flags */
+    g_app_reset_flags = RCU_RSTSCK & (uint32_t)(RCU_RSTSCK_EPRSTF | RCU_RSTSCK_PORRSTF | RCU_RSTSCK_SWRSTF |
+                                                RCU_RSTSCK_FWDGTRSTF | RCU_RSTSCK_WWDGTRSTF | RCU_RSTSCK_LPRSTF);
+    rcu_all_reset_flag_clear();
     zf_evb_l24v1_init();
 }
 
@@ -232,7 +243,17 @@ void app_fifo_clear(volatile app_fifo_t *fifo)
 
 void app_dev_break_handler(void)
 {
-    /* 立即关断六路 PWM 并锁存过流, 防止 OUTAUTO 刹车撤除后恢复输出 | Disable PWM & latch OC */
+    /* 立即关断六路 PWM 并锁存过流, 防止 OUTAUTO 刹车撤除后恢复输出 | Disable PWM & latch OC (no auto-restart) */
     BOARD_PWM_OUTPUT_DISABLE();
+    g_app_break_count++;
+    g_app_break_tick = g_systime.tick_count;
+    g_app_break_fault_count++;
     motor_ctrl_trip_fault(MOTOR_CTRL_FAULT_OVERCURRENT);
+
+#if BOARD_BRAKE_INPUT_ENABLE
+    /* 刹车输入保持为高时刹车事件会连续置位, 中断一直重入; 桥臂已经关断, 关掉刹车中断,
+     * 下次打开桥臂输出之前由快环重新挂上 (zf_evb_l24v1_timer0_irq_handler)
+     * | A level-high brake input would re-trigger forever: disarm here, re-armed before the next enable */
+    timer_interrupt_disable(TIMER0, TIMER_INT_BRK);
+#endif
 }

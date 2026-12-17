@@ -8,11 +8,11 @@
 | --- | --- |
 | QFOCEVB_LV24 开发板 | 硬件 V1.0 |
 | 直流电源 | 7 – 24 V（2S – 5S 锂电池或 12 V 适配器），建议带限流功能|
-| 电机 | 三相 PMSM / BLDC，典型为 42 系列（NEMA 17 尺寸）24 V / 30 W；建议配套使用 3505 电机，固件默认参数与它匹配|
+| 电机 | 三相 PMSM / BLDC，典型为 42 系列（NEMA 17 尺寸）24 V / 30 W；本分支固件的默认参数与一颗 4 对极电机（1 Ω、1.5 mH）匹配；换其它电机时编码器校准由固件自己完成，电机参数填在 `foc_config.h` 里|
 | SWD 调试器|J-Link 等，4 线 SWD|
 | USB-TTL 模块|3.3 V 电平，用于读取 UART 波形数据（波特率 4000000）|
 | 上位机软件|任意支持 JustFloat 协议的串口波形软件，如 VOFA+，用于观测波形|
-| 磁编码器（可选）|KTH5502（16bit，SPI / I²C），有感 FOC 使用（开发中）|
+| 磁编码器|KTH5502（16bit，三线 SPI），本分支的固件是有感 FOC，必须接|
 
 ## 2. 板上的接口
 
@@ -56,7 +56,7 @@
 - **Keil MDK** —— 打开 `firmware/Template/Keil5_project/Project.uvprojx`（目标 `GD32F303_FOC`，需要 ARM Compiler 6 和 GigaDevice GD32F30x DFP），编译后用调试器下载。
 - **GCC** —— 运行 `firmware/Template/GCC_project/build.bat`（需要 arm-none-eabi-gcc 和 GNU make）；`build.bat flash` 用 J-Link 烧录 `build\Project.hex`。详见 [firmware/Template/GCC_project/README.md](../../firmware/Template/GCC_project/README.md)。
 
-固件是从 `0x08000000` 起始的单一镜像，没有 bootloader。首次启动前，请打开 `firmware/Template/foc/foc_config.h` 填写你所用电机的参数（极对数、相电阻、电感、磁链）；默认值是作者参考电机（3505）的参数。
+固件是从 `0x08000000` 起始的单一镜像，没有 bootloader。本分支的固件是有感 FOC，第一次上电前先接好编码器（见第 7 节）。`firmware/Template/foc/foc_config.h` 里的默认参数与一颗 4 对极电机（1 Ω、1.5 mH）匹配；换其它电机时按[固件指南](firmware.md#5-新电机调试流程)操作：编码器校准由固件自己完成，电机参数填在 `foc_config.h` 里。
 
 ## 5. 设定过流阈值
 
@@ -70,24 +70,27 @@
 
 1. 电机三相线接到 `MA`、`MB`、`MC`。相序不影响安全，转向不对时交换任意两相或在固件里取反。
 2. USB-TTL 模块接到 `H2`：模块 **RX ← PB6（USART0_TX，第 7 脚）**，模块 **TX → PB7（USART0_RX，第 5 脚）**，GND 接第 3 脚。**必须是 3.3 V 电平**。
-3. 在支持 JustFloat 协议的上位机（如 VOFA+）中打开串口（波特率 4000000，8N1）。固件输出 4 个通道：`ia`、`ib`、`ic`、`observer.theta`。
+3. 在支持 JustFloat 协议的上位机（如 VOFA+）中打开串口（波特率 4000000，8N1）。固件输出 4 个通道：`ia`、`ib`、`ic`、`theta_e_rad`（Park 变换用的电角度）。
 4. 转速由板载电位计 `R7` 设定：低于 0.4V 时停机（同时清除锁存的故障），达到 0.5V 时启动，0.5 – 2.5V 线性对应转速范围。一切正常时用户 LED 以 1Hz 慢闪，有锁存故障时以 5Hz 快闪。
-5. 换用其他电机时，按[固件指南](firmware.md#6-新电机调试五步法)中的调试步骤操作。
+5. 电机不起动又没有故障时，`g_motor_ctrl.start_refused` 给出原因（1 = 编码器未校准，2 = 编码器没有有效读数）。
+6. 换用其他电机时，按[固件指南](firmware.md#5-新电机调试流程)中的调试步骤操作。
 
-## 7. 连接 KTH5502 编码器（有感 FOC，开发中）
+## 7. 连接 KTH5502 编码器
 
-编码器接到 GPIO 排针 `H2`：
+本分支的有感 FOC 固件必须接编码器。编码器接到 GPIO 排针 `H2`，只用三根信号线：
 
 | 编码器信号|H2 引脚|MCU 引脚|
 | --- | --- | --- |
 | VCC（3.3 V）|1 或 18|—|
 | GND|3 或 20|—|
-| NSS / CS|15|PA15（SPI0_NSS）|
-| SCK / SCL|13|PB3（SPI0_SCK）|
-| MISO / SDA|11|PB4（SPI0_MISO）|
-| MOSI|9|PB5（SPI0_MOSI）|
+| SENB / CS|15|PA15（SPI0_NSS）|
+| SCK|13|PB3（SPI0_SCK）|
+| DATA|11|PB4（SPI0_MISO）|
 
-使用 I²C 接口时：SCL 接第 16 脚（PB8），SDA 接第 14 脚（PB9）。编码器的供电电平必须与 MCU 一致（3.3 V）。已发布的固件暂未使用编码器 —— 这里的接线是为开发中的有感 FOC 固件准备的。
+- 三线 SPI：芯片的 SDI 和 SDO 内部共用一根线，不需要接 MOSI。MODE 引脚悬空即可（内部上拉，默认 SPI / I²C 模式）。
+- 编码器的供电电平必须与 MCU 一致（3.3 V）。
+- `PA15`、`PB3`、`PB4` 复位后是 JTAG 引脚，固件关掉了 JTAG，所以调试器**只能用 SWD**。
+- 换电机或挪动磁铁之后，做一次编码器校准并填好电机参数 —— 见[固件指南](firmware.md#5-新电机调试流程)。
 
 ## 8. 用示波器看电流波形
 

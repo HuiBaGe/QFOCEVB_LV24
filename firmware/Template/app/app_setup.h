@@ -21,4 +21,18 @@
         (output) = (output) + (((input) - (output) + (1 << ((shift) - 1))) >> (shift)); \
     } while (0)
 
+/* 调速电位计: 1 = 电位计控制转速 (100ms 任务, 与 main 一致); 0 = 关闭电位计, 转速只由接口给
+ * (motor_ctrl_set_target / 应用请求), 上电后不因电位计位置起动电机
+ * | 1 = speed potentiometer enabled; 0 = pot off, speed only through the API */
+#ifndef APP_SPEED_POT_ENABLE
+#define APP_SPEED_POT_ENABLE (1u)
+#endif
+
+/* 串口 JustFloat 示波器流 (app.c 的 app_dev_scope_log_isr): 0 = 关闭, 串口留给应用自己的文本输出
+ * (例如用 printf 打印调试信息; 这时 newlib 的 printf 需要 GCC_project/Makefile 里 syscalls.c 的 _write)
+ * | JustFloat scope stream switch: 0 = off, the UART is free for the application's own text output */
+#ifndef APP_SCOPE_LOG_ENABLE
+#define APP_SCOPE_LOG_ENABLE (1u)
+#endif
+
 #endif /* APP_SETUP_H */

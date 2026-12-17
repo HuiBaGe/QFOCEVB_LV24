@@ -8,11 +8,11 @@
 | --- | --- |
 | QFOCEVB_LV24 board | Hardware V1.0 |
 | DC power supply | 7 – 24 V (2S – 5S LiPo or a 12 V adapter); a current-limited lab supply is recommended |
-| Motor | Three-phase PMSM / BLDC, typically a 42-series (NEMA 17 frame) 24 V / 30 W motor; the companion 3505 motor is recommended — the firmware defaults match it |
+| Motor | Three-phase PMSM / BLDC, typically a 42-series (NEMA 17 frame) 24 V / 30 W motor; the defaults of this branch's firmware match a 4-pole-pair motor (1 Ω, 1.5 mH) — for other motors the firmware calibrates the encoder itself, and the motor parameters are entered in `foc_config.h` |
 | SWD debugger | J-Link or compatible, 4-wire SWD |
 | USB-TTL adapter | 3.3 V levels, for the UART waveform stream (4 000 000 baud) |
 | Host software | Any JustFloat-compatible serial plotter, for example VOFA+ — live waveforms |
-| Magnetic encoder (optional) | KTH5502 (16-bit, SPI / I²C) for sensored FOC (in development) |
+| Magnetic encoder | KTH5502 (16-bit, 3-wire SPI) — the firmware of this branch is sensored FOC and needs it |
 
 ## 2. Board map
 
@@ -56,7 +56,7 @@ Power the board from its own supply and use pin 4 only as the debugger's target-
 - **Keil MDK** — open `firmware/Template/Keil5_project/Project.uvprojx` (target `GD32F303_FOC`; needs ARM Compiler 6 and the GigaDevice GD32F30x DFP), build, then download with your debugger.
 - **GCC** — run `firmware/Template/GCC_project/build.bat` (arm-none-eabi-gcc and GNU make); `build.bat flash` programs `build\Project.hex` with a J-Link. Details: [firmware/Template/GCC_project/README.md](../../firmware/Template/GCC_project/README.md) (中文).
 
-The firmware is a single image that starts at `0x08000000` — there is no bootloader. Before the first start, open `firmware/Template/foc/foc_config.h` and enter the parameters of your motor (pole pairs, phase resistance, inductance, flux linkage); the defaults are the values of the author's reference motor (3505).
+The firmware is a single image that starts at `0x08000000` — there is no bootloader. The firmware of this branch is sensored FOC, so connect the encoder first (section 7). The defaults in `firmware/Template/foc/foc_config.h` match a 4-pole-pair motor (1 Ω, 1.5 mH); for another motor follow the commissioning guide in the [firmware guide](firmware.md#5-commissioning-a-new-motor) : the firmware measures the encoder calibration itself, and the motor parameters are entered in `foc_config.h`.
 
 ## 5. Setting the over-current threshold
 
@@ -70,24 +70,27 @@ For example, a trimmer voltage of 1.94 V corresponds to a trip level of about 10
 
 1. Connect the motor phases to `MA`, `MB`, `MC`. The phase order is not a safety concern — if the direction of rotation is wrong, swap any two phases or invert it in the firmware.
 2. Connect the USB-TTL adapter to `H2`: adapter **RX ← PB6 (USART0_TX, pin 7)**, adapter **TX → PB7 (USART0_RX, pin 5)**, GND to pin 3. **3.3 V levels only.**
-3. Open the serial port in a JustFloat-compatible host such as VOFA+ (4 000 000 baud, 8N1). The firmware streams four channels: `ia`, `ib`, `ic` and `observer.theta`.
+3. Open the serial port in a JustFloat-compatible host such as VOFA+ (4 000 000 baud, 8N1). The firmware streams four channels: `ia`, `ib`, `ic` and `theta_e_rad` (the electrical angle used for the Park transform).
 4. The speed is set with the on-board potentiometer `R7`: below 0.4 V the motor is stopped (a latched fault is cleared as well), from 0.5 V it starts, and 0.5 – 2.5 V maps linearly to the speed range. The user LED blinks at 1 Hz when everything is normal and at 5 Hz when a fault is latched.
-5. To run a different motor, follow the commissioning guide in [firmware.md](firmware.md#6-commissioning-a-new-motor).
+5. If the motor does not start and no fault is latched, `g_motor_ctrl.start_refused` gives the reason (1 = encoder not calibrated, 2 = no valid encoder reading).
+6. To run a different motor, follow the commissioning guide in [firmware.md](firmware.md#5-commissioning-a-new-motor).
 
-## 7. Connecting a KTH5502 encoder (sensored FOC, in development)
+## 7. Connecting the KTH5502 encoder
 
-Wire the encoder to the GPIO header `H2`:
+The sensored FOC firmware of this branch needs the encoder. Wire it to the GPIO header `H2` with three signal lines:
 
 | Encoder signal | H2 pin | MCU pin |
 | --- | --- | --- |
 | VCC (3.3 V) | 1 or 18 | — |
 | GND | 3 or 20 | — |
-| NSS / CS | 15 | PA15 (SPI0_NSS) |
-| SCK / SCL | 13 | PB3 (SPI0_SCK) |
-| MISO / SDA | 11 | PB4 (SPI0_MISO) |
-| MOSI | 9 | PB5 (SPI0_MOSI) |
+| SENB / CS | 15 | PA15 (SPI0_NSS) |
+| SCK | 13 | PB3 (SPI0_SCK) |
+| DATA | 11 | PB4 (SPI0_MISO) |
 
-For the I²C interface use SCL on pin 16 (PB8) and SDA on pin 14 (PB9). The encoder must be powered from 3.3 V, the same level as the MCU. The released firmware does not use the encoder yet — this wiring is prepared for the sensored FOC firmware that is in development.
+- 3-wire SPI: the chip's SDI and SDO share one line, so there is no MOSI. The MODE pin can be left open (internal pull-up, SPI / I²C mode by default).
+- The encoder must be powered from 3.3 V, the same level as the MCU.
+- `PA15`, `PB3` and `PB4` are JTAG pins after reset; the firmware disables JTAG, so the debugger must use **SWD only**.
+- After wiring a different motor or moving the magnet, run the encoder calibration and enter the motor parameters — see the [firmware guide](firmware.md#5-commissioning-a-new-motor).
 
 ## 8. Looking at current waveforms with an oscilloscope
 

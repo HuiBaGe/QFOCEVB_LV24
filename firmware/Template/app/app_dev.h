@@ -22,7 +22,11 @@
 
 /* ---- 板级与硬件刹车 | Board init & hardware break ---- */
 void app_dev_init(void);          /* 初始化示波器帧尾与板级外设 (开启电流环中断) | Init scope tail & board */
-void app_dev_break_handler(void); /* TIMER0 BKIN 刹车处理: 关 PWM 并锁存过流 | Break ISR: trip OC */
+void app_dev_break_handler(void); /* TIMER0 BKIN 刹车处理: 关 PWM 并锁存过流 | Break ISR: PWM off & latch OC */
+extern volatile uint16_t g_app_break_count;       /* 刹车中断次数 | Break ISR count (diagnostics) */
+extern volatile uint16_t g_app_break_fault_count; /* 其中锁存为过流的次数 | Breaks latched as OC */
+extern volatile uint32_t g_app_break_tick;        /* 最近一次刹车时的 PWM 周期计数 | Tick of the last break */
+extern volatile uint32_t g_app_reset_flags;       /* 本次复位的原因 (RCU_RSTSCK_xxx 位图) | Reset cause of this boot */
 
 /* ---- ADC 规则组原始缓冲 (DMA0_CH0 循环写入) | ADC raw DMA buffer ---- */
 #define APP_ADC_RAW_CHANNEL_COUNT (10u)

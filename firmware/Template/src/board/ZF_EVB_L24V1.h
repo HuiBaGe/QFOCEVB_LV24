@@ -9,6 +9,7 @@
  *   BKIN   TIMER0 BKIN = PB12 (高有效, 输入下拉) | Hardware brake (active-high, pull-down)
  *   UART0  PB6 = TX (DMA0_CH3), PB7 = RX (DMA0_CH4)
  *   LED    PC13;  DEBUG IO: PA11 / PA12;  ADC0: DMA0_CH0 (10-ch scan)
+ *   ENC    KTH5502 磁编码器三线 SPI: SPI0 重映射 NSS/PA15 + SCK/PB3 + MISO/PB4 (见下方 BOARD_ENC_xxx)
  */
 #ifndef ZF_EVB_L24V1_H
 #define ZF_EVB_L24V1_H
@@ -57,6 +58,23 @@
 #define BOARD_UART0_DMA (DMA0)
 #define BOARD_UART0_TX_DMA_CH (DMA_CH3) /* USART0_TX = DMA0_CH3 */
 #define BOARD_UART0_RX_DMA_CH (DMA_CH4) /* USART0_RX = DMA0_CH4 */
+
+/* ---- 磁编码器 KTH5502 三线 SPI (SPI0 重映射, 同时关 JTAG 留 SWD 才能用作 GPIO/AF) ----
+ * PA15/PB3/PB4 复位后是 JTDI/JTDO/NJTRST; AFIO_PCF0: SWJ_CFG = 010 (JTAG 关、SWD 开) + SPI0_REMAP = 1
+ *   PA15 = SPI0_NSS -> SENB (片选, 低有效): 软件 NSS 模式, 当作普通 GPIO 输出
+ *   PB3  = SPI0_SCK -> SCK : 命令字节期间切 GPIO 输出 (软件打时钟), 应答阶段切 AF 推挽 (硬件 SPI)
+ *   PB4  = SPI0_MISO -> DATA: 命令字节期间切 GPIO 输出 (MCU 发命令), 应答阶段切输入 (芯片回数据) */
+#define BOARD_ENC_SPI (SPI0)
+#define BOARD_ENC_SPI_PRESCALE (SPI_PSC_32) /* f_sck = 120 MHz / 32 = 3.75 MHz (KTH5502 <= 5 MHz) */
+#define BOARD_ENC_CSN_PORT (GPIOA)
+#define BOARD_ENC_CSN_PIN (GPIO_PIN_15) /* PA15 */
+#define BOARD_ENC_SCK_PORT (GPIOB)
+#define BOARD_ENC_SCK_PIN (GPIO_PIN_3) /* PB3 */
+#define BOARD_ENC_DATA_PORT (GPIOB)
+#define BOARD_ENC_DATA_PIN (GPIO_PIN_4) /* PB4 */
+
+#define BOARD_ENC_CSN_LOW() (GPIO_BC(BOARD_ENC_CSN_PORT) = BOARD_ENC_CSN_PIN)
+#define BOARD_ENC_CSN_HIGH() (GPIO_BOP(BOARD_ENC_CSN_PORT) = BOARD_ENC_CSN_PIN)
 
 /* ---- ADC 引脚 | ADC pins (PA0~PA7 = CH0~7, PB0 = CH8, PB1 = CH9) ---- */
 #define BOARD_ADC_IA_PORT (GPIOA)
@@ -143,6 +161,7 @@ typedef enum
 
 /* ---- 板级接口 | Board API ---- */
 void zf_evb_l24v1_init(void);                                /* 外设与中断初始化 | Init peripherals & NVIC */
+void zf_evb_l24v1_encoder_init(void);                        /* 编码器 SPI0 + 引脚 (含 SPI0 重映射; 关 JTAG 之后调用) | Encoder SPI0 & pins */
 int16_t zf_evb_l24v1_ntc_adc_to_temperature(uint16_t adc);   /* NTC 原始码 -> 温度 [0.1 C] | NTC ADC -> 0.1 C */
 int16_t zf_evb_l24v1_mcu_adc_to_temperature(uint16_t adc);   /* MCU 温度传感器原始码 -> 温度 [C] | MCU ADC -> C */
 void zf_evb_l24v1_timer0_irq_handler(void);                  /* TIMER0 更新中断体 | TIMER0 update ISR body */

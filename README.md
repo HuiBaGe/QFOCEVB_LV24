@@ -15,9 +15,9 @@
 
 ## Highlights
 
-- **Hardware and firmware in one repository** — schematic, PCB drawings, the LCEDA Pro (EasyEDA Pro) project file, BOM, datasheet and the sensorless FOC firmware source are all here.
-- **Sensorless FOC firmware included** — sliding-mode observer + PLL, I/F start-up, speed set by the on-board potentiometer (Keil MDK and GCC projects). Sensored FOC with a KTH5502 magnetic encoder (16-bit, SPI / I²C) is in development.
-- **Ready for learning FOC on your own** — the companion 3505 motor runs as soon as the firmware is flashed, and the basics — current sampling, current reconstruction and PWM generation — are already debugged, so you can concentrate on the algorithms. See [Who it is for and what is included](#who-it-is-for-and-what-is-included).
+- **Hardware and firmware in one repository** — schematic, PCB drawings, the LCEDA Pro (EasyEDA Pro) project file, BOM, datasheet and the sensored FOC firmware source are all here.
+- **Sensored and sensorless FOC firmware** — this branch carries the sensored FOC firmware: a KTH5502 magnetic encoder (16-bit, SPI) on PA15 / PB3 / PB4, encoder calibration, speed and position control. The sensorless firmware (sliding-mode observer + PLL, I/F start-up, tag `V0.1`) is on the `main` branch. Both come as Keil MDK and GCC projects.
+- **Ready for learning FOC on your own** — the basics — current sampling, current reconstruction and PWM generation — are already debugged, and the firmware calibrates the encoder of a new motor by itself, so you can concentrate on the algorithms. See [Who it is for and what is included](#who-it-is-for-and-what-is-included).
 - **Complete signal chain** — three 2 mΩ low-side shunts with 14.24× differential amplifiers (IA, IB, IBUS), bus-voltage and three phase-voltage sensing, NTC board-temperature sensing and an on-board speed potentiometer.
 - **Protected power stage** — low-side reverse-polarity protection with a MOSFET (no diode drop), a hardware over-current comparator whose threshold is set by a trim potentiometer, and an RC snubber across every MOSFET.
 - **Easy to debug** — 4-pin SWD header, a UART that streams JustFloat waveforms (4 channels at 4 Mbps) to hosts such as VOFA+, a 6-pin PWM header for a logic analyzer, and IA / IB / IBUS test points.
@@ -29,7 +29,7 @@
 | --- | --- |
 | Input voltage | 7 – 24 V (2S – 5S LiPo, 12 V systems) |
 | Max output current | 5 A (make sure the board is adequately cooled) |
-| Motor | Three-phase PMSM / BLDC; typically 42-series (NEMA 17 frame) motors, 24 V / 30 W; the companion 3505 motor is recommended — the firmware defaults match it |
+| Motor | Three-phase PMSM / BLDC; typically 42-series (NEMA 17 frame) motors, 24 V / 30 W; the defaults of this firmware match a 4-pole-pair motor (1 Ω, 1.5 mH) — for other motors the firmware measures the encoder calibration itself, and the motor parameters are entered in `foc_config.h` |
 | MCU | GD32F303CCT6 — Cortex®-M4 @ 120 MHz, 256 KB Flash / 48 KB RAM, LQFP-48 |
 | Gate driver | EG2124A three-phase half-bridge driver, 12 V supply, bootstrap high sides |
 | Power stage | 6 × NC008NDG NMOS (30 V, 6.4 mΩ) + 1 × NC008NDG for reverse-polarity protection |
@@ -38,8 +38,8 @@
 | Voltage sensing | Bus voltage + three phase voltages, 200 kΩ : 10 kΩ dividers (÷ 21) |
 | Protection | Low-side reverse-polarity protection; hardware over-current comparator (LM393) with potentiometer-set threshold; NTC board-temperature monitoring |
 | PWM | TIMER0 complementary PWM with hardware dead time (20 kHz in the firmware) |
-| Position feedback | Sensorless (observer), or KTH5502 magnetic encoder (16-bit, SPI / I²C) via the GPIO header |
-| Firmware | Sensorless FOC: SMO + PLL observer, I/F start-up, speed-potentiometer control, protections; Keil MDK and GCC projects in `firmware/` |
+| Position feedback | KTH5502 magnetic encoder (16-bit, 3-wire SPI) on PA15 / PB3 / PB4 via the GPIO header |
+| Firmware | Sensored FOC (this branch): encoder calibration, speed and position control, speed-potentiometer control, protections; sensorless FOC on the `main` branch; Keil MDK and GCC projects in `firmware/` |
 | Debug & tuning | 4-pin SWD header (J-Link and compatible); UART (3.3 V TTL) streaming JustFloat waveforms (4 channels, 4 Mbps) |
 | Expansion | 2×10 pin 2.54 mm header with all free GPIOs (UART / SPI / I²C / CAN), 3.3 V ≤ 30 mA |
 | On-board controls | Speed potentiometer, over-current threshold trimmer, power LED, user LED |
@@ -98,23 +98,28 @@ The complete MCU pin map, the theory of each circuit and all design formulas are
 
 1. **Power** — connect a 7 – 24 V supply to the `+` (VBAT) and `−` pads. Reversing the supply does not damage the board; exceeding 24 V is not protected against.
 2. **Motor** — connect the three phases to the `MA`, `MB`, `MC` pads.
-3. **Over-current threshold** — set it with trimmer `VR1` (see the formula in the hardware documentation).
-4. **Debug** — connect a SWD debugger to header `U6` (1 GND, 2 SWDIO, 3 SWCLK, 4 3.3 V) and flash the firmware (see [Firmware](#firmware) below).
-5. **Tuning** — to watch live waveforms, connect a 3.3 V USB-TTL adapter to `PB6` (TX, H2 pin 7) and `PB7` (RX, H2 pin 5) and open the port in a JustFloat-compatible host such as VOFA+ (4 000 000 baud). The speed is set with the on-board potentiometer `R7`.
+3. **Encoder** — wire the KTH5502 to the GPIO header `H2`: NSS → pin 15 (PA15), SCK → pin 13 (PB3), DATA → pin 11 (PB4), plus 3.3 V and GND.
+4. **Over-current threshold** — set it with trimmer `VR1` (see the formula in the hardware documentation).
+5. **Debug** — connect a SWD debugger (SWD only — JTAG is disabled because its pins are used by the encoder) to header `U6` (1 GND, 2 SWDIO, 3 SWCLK, 4 3.3 V) and flash the firmware (see [Firmware](#firmware) below).
+6. **Tuning** — to watch live waveforms, connect a 3.3 V USB-TTL adapter to `PB6` (TX, H2 pin 7) and `PB7` (RX, H2 pin 5) and open the port in a JustFloat-compatible host such as VOFA+ (4 000 000 baud). The speed is set with the on-board potentiometer `R7`.
 
 Step-by-step instructions: **[docs/en/getting-started.md](docs/en/getting-started.md)**
 
 ## Firmware
 
-[`firmware/`](firmware/) contains the **sensorless FOC firmware** for the GD32F303 (released as tag `V0.1`). A sliding-mode observer (SMO) with a normalised PLL estimates the rotor position, so no encoder is needed: the motor starts in I/F open-loop mode and is handed over to closed-loop operation through a dual-DQ projection. The speed is set with the on-board potentiometer, and four waveform channels are streamed over UART. The firmware was tuned on the author's **3505** BLDC motor, and its default parameters match that motor.
+[`firmware/`](firmware/) contains the **sensored FOC firmware** for the GD32F303 (this branch, `main-sensored-foc`). The rotor position comes from a KTH5502 magnetic encoder on SPI0 (`PA15` / `PB3` / `PB4`), so the motor runs closed loop from standstill — no alignment, no open-loop start-up. The firmware includes an encoder calibration, speed and position control, and streams four waveform channels over UART. Its default parameters were measured on a 4-pole-pair PMSM (Rs ≈ 1 Ω, L ≈ 1.5 mH).
+
+The sensorless FOC firmware (tag `V0.1`: sliding-mode observer with I/F start-up) is on the `main` branch.
 
 ### What the firmware does
 
-- **Algorithm** — rotor alignment → I/F ramp → dual-DQ projection switch → closed-loop run, then a controlled deceleration back to idle. The PWM is centre-aligned at 20 kHz with 300 ns dead time; the current loops and the observer run once per PWM period, the speed loop and the state machine every 1 ms.
-- **Control** — d-axis and q-axis current PI loops whose gains come from the motor model, a speed PI loop and acceleration / deceleration ramps. The potentiometer `R7` sets the target speed: 0.5 – 2.5 V maps linearly to the speed range, and below 0.4 V the motor stops.
-- **Protection** — software trips for over-current, bus over-voltage, bus under-voltage and over-temperature (inverter NTC and internal MCU sensor); the hardware comparator acts through the `TIMER0` break input (PB12); an independent watchdog resets the MCU if the main loop stalls. Faults are latched and reported as a fault code.
-- **Waveform output** — `USART0` (PB6 TX, PB7 RX) streams four channels as JustFloat frames at 4 000 000 baud — `ia`, `ib`, `ic` and `observer.theta` — for serial plotters such as VOFA+.
-- **Diagnostics** — the run-time state (`g_motor_ctrl`, `g_speed_pot`, `g_adc_meas`) is held in `volatile` variables, so it can be watched in a debugger or sampled with J-Scope.
+- **Algorithm** — the encoder is read once per PWM period (20 kHz, centre-aligned, 300 ns dead time) in parallel with the ADC; a second-order PLL derives the speed and the multi-turn position. The current loops run every PWM period; the speed loop, the position loop and the state machine every 1 ms.
+- **Encoder calibration** — a small current drags the rotor through one turn and the firmware measures the electrical zero offset, the count direction and the pole pairs itself (about 6 s). The results stay in RAM and are used immediately; enter them in `foc_config.h` to keep them.
+- **Control** — d/q current PI loops whose gains come from the motor model, a speed PI with ramps, and a position loop with a trapezoidal profile (multi-turn position in revolutions).
+- **Commands** — the on-board potentiometer `R7` (0.5 – 2.5 V maps linearly to the speed range, below 0.4 V the motor stops), the C API, or a request mailbox that a debugger can write without changing the firmware.
+- **Protection** — software trips for over-current, bus over-voltage, bus under-voltage, encoder loss, position following error and over-temperature (inverter NTC and internal MCU sensor); the hardware comparator acts through the `TIMER0` break input (PB12); an independent watchdog resets the MCU if the main loop stalls. Faults are latched and reported as a fault code.
+- **Waveform output** — `USART0` (PB6 TX, PB7 RX) streams four channels as JustFloat frames at 4 000 000 baud — `ia`, `ib`, `ic` and `theta_e_rad` — for serial plotters such as VOFA+.
+- **Diagnostics** — the run-time state (`g_motor_ctrl`, `g_kth5502`, `g_speed_pot`, `g_adc_meas`) is held in `volatile` variables, so it can be watched in a debugger or sampled with J-Scope.
 
 ### Software structure
 
@@ -123,47 +128,39 @@ firmware/
 ├── Template/
 │   ├── main.c, gd32f30x_it.c, systick.c   ← application entry, interrupt handlers, time base
 │   ├── app/                 ← application layer: app, app_dev (UART DMA queues, scope frames, break handler),
-│   │                           speed_pot, systime
-│   ├── foc/                 ← control layer: motor_ctrl (state machine, cascaded loops), foc_smo (SMO + PLL),
-│   │                           foc_if (I/F start-up), foc_pi, foc_svpwm, foc_transform, foc_math and
-│   │                           foc_config.h — all motor and algorithm parameters
-│   ├── src/board/           ← board layer: ZF_EVB_L24V1 (pins, PWM, ADC, UART), adcMeas, NTC table
-│   ├── src/encoder/         ← KTH5502 encoder driver — sensored FOC in development, not yet in the build
+│   │                           app_request (request mailbox), speed_pot, systime
+│   ├── foc/                 ← control layer: motor_ctrl (state machine, cascaded loops), foc_enc (encoder tracking),
+│   │                           foc_enc_calib (encoder calibration), foc_pi, foc_svpwm, foc_transform,
+│   │                           foc_math and foc_config.h — all motor and algorithm parameters
+│   ├── src/board/           ← board layer: ZF_EVB_L24V1 (pins, PWM, ADC, UART, encoder SPI0), adcMeas, NTC table
+│   ├── src/encoder/         ← KTH5502 driver (3-wire SPI on SPI0: PA15 / PB3 / PB4)
 │   ├── Keil5_project/       ← Keil MDK project (ARM Compiler 6) and J-Link user tools
 │   └── GCC_project/         ← Makefile, linker script, startup file, build.bat / download.bat
 └── Firmware/                ← driver layer: GD32F30x standard peripheral library and CMSIS
 ```
 
-### Reference motor
+### Commissioning motor and measured results
 
-Firmware V0.1 was tuned on the author's **3505** BLDC motor; the default parameters in `foc_config.h` match that motor:
-
-<p align="center">
-  <img src="https://cdn.jsdelivr.net/gh/HuiBaGe/QFOCEVB_LV24@main/docs/images/motor-3505.png" alt="3505 motor" width="220">
-</p>
+The sensored firmware was commissioned on a **4-pole-pair PMSM**; the defaults in `foc_config.h` match it:
 
 | Parameter | `foc_config.h` default |
 | --- | --- |
-| Pole pairs `MOTOR_POLE_PAIRS` | 9 |
-| Phase resistance `MOTOR_RESISTANCE_OHM` | 0.083 Ω |
-| Inductance `MOTOR_INDUCTANCE_D_H` / `MOTOR_INDUCTANCE_Q_H` | 30 µH / 33 µH |
-| Flux linkage `MOTOR_FLUX_LINKAGE_WB` | 9.14 × 10⁻⁴ Wb |
+| Pole pairs `MOTOR_POLE_PAIRS` | 4 (from the encoder calibration) |
+| Phase resistance `MOTOR_RESISTANCE_OHM` | 1.0 Ω |
+| Inductance `MOTOR_INDUCTANCE_D_H` / `MOTOR_INDUCTANCE_Q_H` | 1.46 mH / 1.44 mH |
+| Flux linkage `MOTOR_FLUX_LINKAGE_WB` | 6.5 × 10⁻³ Wb |
+| Rotor inertia `MOTOR_ROTOR_INERTIA_KG_M2` | 0 — to be filled in by the user (only the acceleration feed-forward uses it) |
 
-**The same 3505 motor is recommended as a companion to the board.** After you flash the firmware from this repository it runs without any parameter change — just turn the potentiometer — so you can start learning from its current and observer waveforms.
+Measured on this motor with this board (12 V bus, 2026-12-15):
 
-To use another motor, change these parameters and retune, as described in the [firmware guide](docs/en/firmware.md#6-commissioning-a-new-motor).
+| Check | Result |
+| --- | --- |
+| Encoder calibration | 4 pole pairs, direction +1, offset 3.71 rad (two runs: 3.689 / 3.725 rad) |
+| Speed control | ±600 rpm and 1000 rpm: steady-state error below 3 rpm, mean d-axis current below 0.005 A |
+| Position control | 5 revolutions in about 0.7 s, residual below 1° (mechanical) |
+| Encoder link | 20 kHz frames, 0 bad frames in 190 000 frames (final test) |
 
-### Measured waveforms
-
-Captured with VOFA+ over the UART stream (JustFloat, 4 000 000 baud). Channels: `I0 = ia`, `I1 = ib`, `I2 = ic`, `I3 = observer.theta`.
-
-Three-phase currents — rotor alignment, I/F ramp, projection switch, then closed-loop running:
-
-![Three-phase currents: alignment, I/F ramp, projection switch and closed-loop run](https://cdn.jsdelivr.net/gh/HuiBaGe/QFOCEVB_LV24@main/docs/images/waveform_phase_currents.png)
-
-Electrical angle estimated by the SMO (`observer.theta`, a sawtooth from 0 to 2π):
-
-![Electrical angle estimated by the SMO observer](https://cdn.jsdelivr.net/gh/HuiBaGe/QFOCEVB_LV24@main/docs/images/waveform_smo_theta.png)
+**Another motor** is commissioned the same way: wire the encoder, run the encoder calibration from a debugger through the request mailbox, enter the pole pairs, the encoder direction and offset, Rs, Ld and Lq in `foc_config.h`, and tune the loops — see the [firmware guide](docs/en/firmware.md#5-commissioning-a-new-motor). **The 3505 motor is still recommended as the companion motor for the board** — it is the reference motor of the sensorless firmware on `main` (9 pole pairs, 0.083 Ω, 30 µH). It has not been verified with the sensored firmware of this branch yet.
 
 ### Build, flash and configure
 
@@ -171,25 +168,26 @@ Electrical angle estimated by the SMO (`observer.theta`, a sawtooth from 0 to 2�
 | --- | --- |
 | Build with Keil MDK | Open `firmware/Template/Keil5_project/Project.uvprojx` (target `GD32F303_FOC`, ARM Compiler 6, GigaDevice GD32F30x DFP), build, then download with your debugger |
 | Build with GCC | Run `firmware/Template/GCC_project/build.bat` (arm-none-eabi-gcc + GNU make); `build.bat flash` programs the hex with a J-Link. Guide (中文): [GCC_project/README.md](firmware/Template/GCC_project/README.md) |
-| Adapt to your motor | Enter the pole pairs, phase resistance, inductance and flux linkage in `firmware/Template/foc/foc_config.h` — the defaults match the author's 3505 reference motor |
+| Wire the encoder | KTH5502 on `H2`: NSS → pin 15 (PA15), SCK → pin 13 (PB3), DATA → pin 11 (PB4), plus 3.3 V and GND. The debugger must use SWD — JTAG is disabled because its pins are used by the encoder |
+| Adapt to your motor | Run the encoder calibration, then enter the pole pairs, the encoder direction and offset, Rs, Ld and Lq in `firmware/Template/foc/foc_config.h` |
+| Control from a debugger | Write `g_app_request` (`op`, `arg0`): speed, position, calibration — see the [firmware guide](docs/en/firmware.md#6-request-mailbox-controlling-the-motor-from-a-debugger) |
 | Speed potentiometer | Below 0.4 V: motor stopped and latched faults cleared; from 0.5 V: motor running; 0.5 – 2.5 V maps linearly to the speed range |
 
 Both projects are configured for `GD32F303RC` (256 KB Flash / 48 KB RAM, the same memory size as the board's GD32F303CCT6). Code comments are partly bilingual (Chinese / English) and partly Chinese only; the GCC guide is in Chinese.
 
 ### Fault codes
 
-`g_motor_ctrl.fault` is a bit mask. A latched fault makes the user LED blink at 5 Hz; turning the potentiometer below 0.4 V clears it.
+`g_motor_ctrl.fault` is a bit mask. A latched fault makes the user LED blink at 5 Hz; turning the potentiometer below 0.4 V (or mailbox `op = 1`) clears it. If the motor does not start and no fault is latched, `g_motor_ctrl.start_refused` says why (1 = encoder not calibrated, 2 = no valid encoder reading).
 
 | Code | Meaning | Typical action |
 | --- | --- | --- |
-| `0x01` | Over-current / hardware break | Check the phase order, lower the current-loop bandwidth or the start-up current, check `PROTECT_OVERCURRENT_TRIP_A` and the trimmer `VR1` |
+| `0x01` | Over-current / hardware break | Check the phase order, lower the current-loop bandwidth, check `PROTECT_OVERCURRENT_TRIP_A` and the trimmer `VR1` |
 | `0x02` / `0x04` | Bus over-voltage / under-voltage | Check the supply, or reduce the deceleration (regeneration raises the bus voltage) |
-| `0x08` | Open-loop lost sync / stall | Increase `IF_START_CURRENT_A` or reduce `IF_OPENLOOP_ACCELERATION_RPM_PER_S` |
-| `0x10` | Start-up failed (observer not converged) | Check `Rs`, `L`, `psi_f` and the phase order, raise the switch speed or tune the SMO / PLL |
-| `0x20` | Closed-loop lost sync | Reduce the acceleration / deceleration, retune the speed loop, check `SPEED_LOOP_OUTPUT_LIMIT_A` |
+| `0x08` | Encoder lost | Check the encoder wiring and its 3.3 V supply; see `g_kth5502.flags` |
+| `0x10` | Position following error | Lower the position profile's speed or acceleration, check `SPEED_LOOP_OUTPUT_LIMIT_A` |
 | `0x40` | Over-temperature | Check the cooling; see `g_adc_meas.inverter_temperature_decic` / `mcu_temperature_c` |
 
-Commissioning a new motor — motor parameters, static self-check, phase order, open-loop ramp and switch, closed-loop tuning — is described step by step in **[docs/en/firmware.md](docs/en/firmware.md)**.
+Encoder calibration, commissioning a new motor and the request mailbox are described step by step in **[docs/en/firmware.md](docs/en/firmware.md)**.
 
 ## Repository layout
 
@@ -232,8 +230,8 @@ To open the design source, install **LCEDA Pro (嘉立创EDA专业版)** and imp
 | | |
 | --- | --- |
 | Hardware V1.0 | Released — files in this repository |
-| Sensorless FOC firmware | Released — source in `firmware/`, tag `V0.1` |
-| Sensored FOC firmware (KTH5502) | In development (the encoder driver sources are included but not yet part of the build) |
+| Sensorless FOC firmware | Released — tag `V0.1` on the `main` branch |
+| Sensored FOC firmware (KTH5502) | On this branch (`main-sensored-foc`): encoder calibration, speed and position control — the control loops verified on the board with a 4-pole-pair motor |
 | FOTA host tool | Not yet published; the released firmware streams JustFloat waveforms that any compatible host can display |
 
 ## Who it is for and what is included

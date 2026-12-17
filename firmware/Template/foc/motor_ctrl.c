@@ -1,12 +1,22 @@
 /**
  * \file motor_ctrl.c
- * \brief 无感 FOC 电机控制实现: 状态机 / 电流环快环 / 速度环慢环 / 双 DQ 投影切换
- *        Sensorless FOC controller: state machine, fast current loop, 1ms speed loop & dual-DQ projection
+ * \brief 有感 FOC 电机控制实现: 状态机 / 电流环快环 / 速度环与位置环慢环 / 编码器校准
+ *        Sensor-based FOC controller: state machine, fast current loop, slow speed & position loops,
+ *        encoder calibration
  * \layer 控制算法层 (foc/) 顶层 | Top of Control Layer (foc/)
  *
  * 并发规则 | Concurrency rule:
- *   快环独占观测器、电流环积分器与开环角; 慢环只写单字节状态/阶段号, 切换处理由快环在同一拍完成。
- *   ISR owns observer, current PIs and open-loop angle; slow task writes single-byte state/stage only.
+ *   快环独占编码器跟踪、电流环积分器与 Park 变换角; 慢环只写给定、单字节状态号和速度环输出,
+ *   切换处理由快环在同一拍完成。 ISR owns the encoder tracking, current PIs and angles; the slow
+ *   task writes references, single-byte states and the speed-loop output.
+ *
+ * 角度 | Angles:
+ *   Park 变换用采样时刻的电角度 (编码器跟踪已把角度补到当前时刻); 反 Park 用电压作用时刻的角度
+ *   theta + we * 1.5 * Ts (发波在下一个峰值锁存, 作用于再下一个周期)
+ *   | Park at the sampling-time angle, inverse Park at the voltage-time angle
+ *
+ * 静止序列 | Standstill sequence (a module drives the fast loop):
+ *   ENC_CALIB: foc_enc_calib_isr() 给出电流矢量角和 d 轴电流给定, 小电流拖动转子校准编码器
  */
 #include <string.h>
 #include <math.h>
@@ -17,19 +27,27 @@
 #include "foc_transform.h"
 #include "foc_svpwm.h"
 #include "foc_pi.h"
-#include "foc_smo.h"
-#include "foc_if.h"
 #include "motorCtrlPwm.h"
 #include "defines.h"
 
 /* ---- 保护与时序内部常量 | Internal protection & timing constants ---- */
 #define MOTOR_CTRL_VBUS_FAULT_CONFIRM_MS (20u)      /* 母线过/欠压去抖 [ms] | Bus fault debounce [ms] */
-#define MOTOR_CTRL_LOST_SYNC_SPEED_RATIO (0.5f)     /* 闭环失步转速比阈值 | Closed-loop lost-sync ratio */
-#define MOTOR_CTRL_LOST_SYNC_CONFIRM_MS (200u)      /* 闭环失步确认 [ms] | Lost-sync confirm [ms] */
-#define MOTOR_CTRL_PROTECT_GRACE_MS (100u)          /* 上电宽限 [ms] | Startup protection grace [ms] */
+#define MOTOR_CTRL_PROTECT_GRACE_MS (100u)         /* 上电宽限 [ms] | Startup protection grace [ms] */
 #define MOTOR_CTRL_VOLTAGE_DELAY_PWM_PERIODS (1.5f) /* 采样到电压作用中心延迟 [拍] | Voltage delay [ticks] */
-#define MOTOR_CTRL_DECELERATION_SETTLE_MS (100u)    /* 停机转开环前稳速时间 [ms] | Pre-decel settle [ms] */
-#define MOTOR_CTRL_ELEC_SPEED_TO_RPM (60.0f / (FOC_TWO_PI * (float)MOTOR_POLE_PAIRS)) /* we [rad/s] -> n [rpm] */
+#define MOTOR_CTRL_STOP_HOLD_MS (50u)              /* 停转确认时间 [ms] | Standstill confirm time */
+
+/* ---- 编码器校准期间电流环用的保守整定 (安全小电机参数) | Conservative tuning for the encoder calibration ----
+ * 校准的零位定位和拖动是电流闭环, PI 增益来自电机参数 (Kp 正比于 L)。换电机开测时 foc_config.h 里的参数
+ * 可能差几十倍, Kp 偏大电流环会过冲振荡 -> 过流; 按最小预期电机整定 = 任何电机上都稳定 (响应偏慢,
+ * 但零位定位 300 ms 的裕量充足)
+ * Kp from a small L is low, so the current loop is stable on any motor */
+#define MOTOR_CTRL_CALIB_SAFE_RS_OHM (34e-3f)
+#define MOTOR_CTRL_CALIB_SAFE_LD_H (40e-6f)
+#define MOTOR_CTRL_CALIB_SAFE_LQ_H (54e-6f)
+
+/* 位置环加速度前馈的转矩常数 | Torque constant for the acceleration feed-forward */
+#define MOTOR_CTRL_TORQUE_CONST_NM_PER_A \
+    ((float)1.5f * (float)MOTOR_POLE_PAIRS * (float)MOTOR_FLUX_LINKAGE_WB) /* Kt = 1.5 * P * psi_f */
 
 motor_ctrl_t g_motor_ctrl;
 
@@ -64,6 +82,39 @@ static void motor_ctrl_set_state(motor_ctrl_t *ctrl, uint8_t state)
         ctrl->state = state;
     }
     __set_PRIMASK(primask);
+}
+
+/* 电流环零极点对消整定 | Pole-zero cancellation current PI: Kp = L*wc, Ki = R*wc (wc = 2*pi*bandwidth) */
+static void motor_ctrl_tune_current_loop(motor_ctrl_t *ctrl, float rs_ohm, float ld_h, float lq_h)
+{
+    const float current_bw_rad_s = FOC_TWO_PI * CURRENT_LOOP_BANDWIDTH_HZ;
+
+    foc_pi_set_gains(&ctrl->current_pi_d, ld_h * current_bw_rad_s, rs_ohm * current_bw_rad_s, CONTROL_PWM_PERIOD_S);
+    foc_pi_set_gains(&ctrl->current_pi_q, lq_h * current_bw_rad_s, rs_ohm * current_bw_rad_s, CONTROL_PWM_PERIOD_S);
+}
+
+/* 按 foc_config.h 的电机参数整定 | Tune from the motor parameters in foc_config.h */
+static void motor_ctrl_tune_nominal(motor_ctrl_t *ctrl)
+{
+    motor_ctrl_tune_current_loop(ctrl, (float)MOTOR_RESISTANCE_OHM, (float)MOTOR_INDUCTANCE_D_H,
+                                 (float)MOTOR_INDUCTANCE_Q_H);
+}
+
+/* 关输出: 清给定与积分器, 按 foc_config.h 的电机参数恢复电流环整定
+ * | PWM off, clear the references and integrators, restore the current-loop tuning */
+static void motor_ctrl_output_off(motor_ctrl_t *ctrl)
+{
+    motor_ctrl_pwm_disable();
+    ctrl->pwm_enabled = 0u;
+    ctrl->ud = 0.0f;
+    ctrl->uq = 0.0f;
+    ctrl->id_ref = 0.0f;
+    ctrl->iq_ref = 0.0f;
+    ctrl->iq_ff_a = 0.0f;
+    foc_pi_reset(&ctrl->current_pi_d);
+    foc_pi_reset(&ctrl->current_pi_q);
+    foc_pi_reset(&ctrl->speed_pi);
+    motor_ctrl_tune_nominal(ctrl);
 }
 
 /* 1ms 斜坡步进 | 1ms ramp step:
@@ -102,160 +153,101 @@ static float motor_ctrl_ramp_step(float current, float target, float accel_rate,
     return current;
 }
 
-/* 开环 -> 闭环双 DQ 轴投影切换 (仅快环调用) | Dual-DQ projection switch (fast loop only):
- *   delta_i = wrap(theta_ol - theta_s),   (id', iq')       = rot(delta_i) * (id_ol, iq_ol)
- *   delta_u = wrap(theta_ol - theta_smo), (ud_int', uq_int') = rot(delta_u) * (ud_int, uq_int)
- *   a_id    = |id' - CURRENT_LOOP_D_REF_A| / (IF_SWITCH_ID_RAMP_MS * Ts_slow) */
-static void motor_ctrl_switch_to_closedloop(motor_ctrl_t *ctrl)
+/* 位置给定梯形轨迹发生器 (1ms): 速度上限 POSITION_LOOP_SPEED_LIMIT, 加速度上限 POSITION_LOOP_ACCEL,
+ * 按减速度恰好停在目标上, 最后一步不越过目标 (给定能精确落在目标点)
+ * | Trapezoidal position reference: limited velocity and acceleration, stops exactly on the target */
+static void motor_ctrl_position_profile(motor_ctrl_t *ctrl)
 {
-    const float theta_openloop = ctrl->if_ctrl.theta_openloop;
-    const float theta_voltage = ctrl->observer.theta;
-    const float theta_sample = theta_voltage - ctrl->observer.omega_e * MOTOR_CTRL_VOLTAGE_DELAY_PWM_PERIODS * CONTROL_PWM_PERIOD_S;
-    foc_dq_t current_ref;
-    foc_dq_t voltage_integral;
-    float delta;
-    float sin_delta;
-    float cos_delta;
+    const float vel_max = POSITION_LOOP_SPEED_LIMIT_RPM / 60.0f; /* [rev/s] */
+    const float accel = POSITION_LOOP_ACCEL_RPM_PER_S / 60.0f;   /* [rev/s^2] */
+    const float ts = CONTROL_TASK_PERIOD_S;
+    const float step = 0.5f * accel * ts; /* 半拍速度变化, 见可停速度公式 | Half a tick of velocity change */
+    const float remaining = ctrl->position_target_rev - ctrl->position_ref_rev;
+    const float abs_remaining = foc_abs(remaining);
+    const float vel = ctrl->position_vel_ref_rpm / 60.0f;
+    float vel_new;
 
-    /* 1) 电流给定投影至采样时刻转子坐标系 | Project current reference to sample-time rotor frame */
-    delta = foc_wrap_plus_minus_pi(theta_openloop - theta_sample);
-    foc_sincos(delta, &sin_delta, &cos_delta);
-    current_ref.d = ctrl->if_ctrl.id_ref;
-    current_ref.q = ctrl->if_ctrl.iq_ref;
-    foc_rotate_dq(&current_ref, sin_delta, cos_delta, &current_ref);
-    ctrl->id_ref = current_ref.d;
-    ctrl->iq_ref = current_ref.q;
-
-    /* 记录投影 d 轴电流并计算递减斜率 | Record projected Id and ramp slope */
-    ctrl->if_ctrl.switch_id_a = current_ref.d;
-    ctrl->if_ctrl.id_ramp_a_per_s = foc_abs(current_ref.d - CURRENT_LOOP_D_REF_A) / ((float)IF_SWITCH_ID_RAMP_MS * CONTROL_TASK_PERIOD_S);
-
-    /* 2) 电流环电压积分器投影至电压作用坐标系 | Project current-PI integrators to voltage-time frame */
-    delta = foc_wrap_plus_minus_pi(theta_openloop - theta_voltage);
-    foc_sincos(delta, &sin_delta, &cos_delta);
-    voltage_integral.d = ctrl->current_pi_d.integral;
-    voltage_integral.q = ctrl->current_pi_q.integral;
-    foc_rotate_dq(&voltage_integral, sin_delta, cos_delta, &voltage_integral);
-    foc_pi_set_integral(&ctrl->current_pi_d, voltage_integral.d);
-    foc_pi_set_integral(&ctrl->current_pi_q, voltage_integral.q);
-
-    /* 3) 速度环无扰预置 | Bumpless speed-loop preload */
-    foc_pi_reset(&ctrl->speed_pi);
-    foc_pi_set_integral(&ctrl->speed_pi, current_ref.q);
-    ctrl->speed_ref_rpm = ctrl->observer.omega_e * MOTOR_CTRL_ELEC_SPEED_TO_RPM;
-
-    /* 4) 切入闭环 | Enter RUN state */
-    ctrl->if_ctrl.stage = FOC_IF_STAGE_DONE;
-    motor_ctrl_set_state(ctrl, (uint8_t)MOTOR_CTRL_STATE_RUN);
-}
-
-/* 逆变器死区与管压降误差补偿 (供 SMO 输入) | Inverter dead-time & Vdrop compensation for SMO:
- *   dV = Vbus * t_dead * f_pwm + V_drop
- *   u_alpha_act = u_alpha - dV * (sa - (sa+sb+sc)/3),  u_beta_act = u_beta - dV * (sb - sc) / sqrt(3) */
-static void motor_ctrl_calculate_applied_voltage(const motor_ctrl_t *ctrl, float u_alpha, float u_beta,
-                                                 float *u_alpha_applied, float *u_beta_applied)
-{
-    const float error_voltage = ctrl->vbus * (SMO_DEADTIME_COMP_S * (float)PWM_FREQUENCY_HZ) + SMO_VOLT_DROP_COMP_V;
-    const float sign_a = (ctrl->ia >= 0.0f) ? 1.0f : -1.0f;
-    const float sign_b = (ctrl->ib >= 0.0f) ? 1.0f : -1.0f;
-    const float sign_c = (ctrl->ic >= 0.0f) ? 1.0f : -1.0f;
-
-    *u_alpha_applied = u_alpha - error_voltage * (sign_a - (sign_a + sign_b + sign_c) * FOC_ONE_THIRD);
-    *u_beta_applied = u_beta - error_voltage * ((sign_b - sign_c) * FOC_SQRT3_INV);
-}
-
-/* 坐标系旋转 -90 deg 时同步旋转电流环积分器 | Rotate current-PI integrators by -90 deg:
- *   (vd', vq') = (-vq, vd) */
-static void motor_ctrl_rotate_current_pi_minus_90deg(foc_pi_t *pi_d, foc_pi_t *pi_q)
-{
-    float integral_d = pi_d->integral;
-    float integral_q = pi_q->integral;
-
-    pi_d->integral = -integral_q;
-    pi_q->integral = integral_d;
-}
-
-/* 快环响应慢环状态/阶段切换 | Handle state & IF stage transitions in fast loop */
-static void motor_ctrl_process_state_switch(motor_ctrl_t *ctrl)
-{
-    if (ctrl->state != ctrl->state_prev)
+    if (abs_remaining <= 0.0f)
     {
-        if (ctrl->state == (uint8_t)MOTOR_CTRL_STATE_DECELERATION)
-        {
-            foc_if_start_deceleration(&ctrl->if_ctrl, ctrl->observer.theta, ctrl->observer.omega_e * MOTOR_CTRL_ELEC_SPEED_TO_RPM);
-        }
-        ctrl->state_prev = ctrl->state;
+        ctrl->position_vel_ref_rpm = 0.0f; /* 已在目标点 | Already there */
+        return;
     }
 
-    if (ctrl->if_ctrl.stage != ctrl->stage_prev)
+    if ((vel * remaining) < 0.0f)
     {
-        if (ctrl->if_ctrl.stage == FOC_IF_STAGE_RAMP)
-        {
-            foc_if_enter_ramp(&ctrl->if_ctrl);
-        }
-        if (ctrl->if_ctrl.stage == FOC_IF_STAGE_SWITCH)
-        {
-            motor_ctrl_switch_to_closedloop(ctrl);
-        }
-        if (((ctrl->stage_prev == FOC_IF_STAGE_ALIGN) && (ctrl->if_ctrl.stage == FOC_IF_STAGE_RAMP)) ||
-            (ctrl->if_ctrl.stage == FOC_IF_STAGE_DECELERATION))
-        {
-            motor_ctrl_rotate_current_pi_minus_90deg(&ctrl->current_pi_d, &ctrl->current_pi_q);
-        }
-        ctrl->stage_prev = (uint8_t)ctrl->if_ctrl.stage;
-    }
-}
-
-static void motor_ctrl_return_to_idle(motor_ctrl_t *ctrl)
-{
-    motor_ctrl_pwm_disable();
-    ctrl->pwm_enabled = 0u;
-    motor_ctrl_set_state(ctrl, (uint8_t)MOTOR_CTRL_STATE_IDLE);
-}
-
-/* 起动初始化 (关桥臂 -> 清状态 -> 原子提交) | Prepare & start motor safely */
-static void motor_ctrl_start(motor_ctrl_t *ctrl, uint8_t position_known)
-{
-    float held_theta = ctrl->if_ctrl.theta_openloop + ctrl->if_ctrl.direction * FOC_HALF_PI;
-    float direction = (ctrl->target_speed_rpm > 0) ? 1.0f : -1.0f;
-    uint8_t new_state;
-    uint32_t primask;
-
-    motor_ctrl_pwm_disable();
-    ctrl->pwm_enabled = 0u;
-
-    ctrl->id_ref = 0.0f;
-    ctrl->iq_ref = 0.0f;
-    ctrl->speed_ref_rpm = 0.0f;
-    ctrl->lost_sync_ms = 0u;
-    ctrl->settle_ms = 0u;
-    ctrl->overcurrent_count = 0u;
-    ctrl->ualpha_output = 0.0f;
-    ctrl->ubeta_output = 0.0f;
-    ctrl->ualpha_applied = 0.0f;
-    ctrl->ubeta_applied = 0.0f;
-    foc_pi_reset(&ctrl->current_pi_d);
-    foc_pi_reset(&ctrl->current_pi_q);
-    foc_pi_reset(&ctrl->speed_pi);
-
-    if (position_known != 0u)
-    {
-        foc_if_restart(&ctrl->if_ctrl, direction, held_theta);
-        foc_smo_reset(&ctrl->observer);
-        ctrl->observer.theta_pll = held_theta;
-        ctrl->observer.theta = held_theta;
-        new_state = (uint8_t)MOTOR_CTRL_STATE_RAMP;
+        vel_new = motor_ctrl_ramp_step(vel, 0.0f, accel, accel); /* 背向目标: 先减速到 0 | Moving away: brake */
     }
     else
     {
-        foc_if_start(&ctrl->if_ctrl, direction);
-        foc_smo_reset(&ctrl->observer);
-        ctrl->observer.theta_pll = 0.0f;
-        ctrl->observer.theta = 0.0f;
-        new_state = (uint8_t)MOTOR_CTRL_STATE_ALIGN;
+        /* 可停速度: 从这个速度出发每拍先减 step 再走, 恰好停在目标上的最大速度
+         *   v^2/(2a) - v*Ts/2 + v*Ts = |x|  =>  v = sqrt(step^2 + 2*a*|x|) - step
+         * 再受速度上限和加速度上限 (|v| + 2*step) 约束
+         * | Stoppable speed for the remaining distance, then velocity & acceleration limits */
+        const float vel_stop = sqrtf((step * step) + (2.0f * accel * abs_remaining)) - step;
+        float vel_des = foc_abs(vel) + (2.0f * step);
+
+        if (vel_des > vel_max)
+        {
+            vel_des = vel_max;
+        }
+        if (vel_des > vel_stop)
+        {
+            vel_des = vel_stop;
+        }
+        vel_new = (remaining >= 0.0f) ? vel_des : -vel_des;
     }
-    ctrl->state_prev = new_state;
-    ctrl->stage_prev = (uint8_t)ctrl->if_ctrl.stage;
+
+    /* 这一步会越过目标: 直接走到目标 (不超调) | Never step past the target */
+    if ((foc_abs(vel_new) * ts) >= abs_remaining)
+    {
+        ctrl->position_ref_rev = ctrl->position_target_rev;
+        ctrl->position_vel_ref_rpm = 0.0f;
+    }
+    else
+    {
+        ctrl->position_ref_rev += vel_new * ts;
+        ctrl->position_vel_ref_rpm = vel_new * 60.0f;
+    }
+}
+
+/* 起动条件: 电角度可信且编码器有读数; 返回 MOTOR_CTRL_REFUSE_xxx | Can the motor start now? */
+static uint8_t motor_ctrl_check_start(const motor_ctrl_t *ctrl)
+{
+    if (ctrl->encoder.calibrated == 0U)
+    {
+        return MOTOR_CTRL_REFUSE_NOT_CALIBRATED;
+    }
+    if ((ctrl->encoder.valid == 0U) || (ctrl->encoder.inited == 0U) || (ctrl->encoder.fault != 0U))
+    {
+        return MOTOR_CTRL_REFUSE_SENSOR;
+    }
+    return MOTOR_CTRL_REFUSE_NONE;
+}
+
+/* 从静止进入 RUN: 关桥臂 -> 清状态 -> 无扰预置 -> 原子提交。编码器电角度已知, 直接闭环, 不用定位和强拖
+ * | Enter RUN from standstill: clear, preload bumplessly, commit atomically */
+static uint8_t motor_ctrl_start(motor_ctrl_t *ctrl)
+{
+    const uint8_t refuse = motor_ctrl_check_start(ctrl);
+    uint32_t primask;
+
+    ctrl->start_refused = refuse;
+    if (refuse != MOTOR_CTRL_REFUSE_NONE)
+    {
+        ctrl->target_speed_rpm = 0;
+        return 0u;
+    }
+
+    motor_ctrl_output_off(ctrl);
+
+    ctrl->stop_ms = 0u;
+    ctrl->following_ms = 0u;
+    ctrl->overcurrent_count = 0u;
+    ctrl->speed_ref_rpm = ctrl->speed_rpm;              /* 转速给定从实测转速起步 | bumpless */
+    ctrl->speed_cmd_prev_rpm = ctrl->speed_rpm;
+    ctrl->position_ref_rev = ctrl->position_rev;        /* 位置轨迹从实测位置、实测转速起步 | bumpless */
+    ctrl->position_vel_ref_rpm = ctrl->speed_rpm;       /* (目标 position_target_rev 由 motor_ctrl_set_position 给定) */
+    ctrl->state_prev = (uint8_t)MOTOR_CTRL_STATE_RUN;
 
     primask = __get_PRIMASK();
     __disable_irq();
@@ -263,14 +255,10 @@ static void motor_ctrl_start(motor_ctrl_t *ctrl, uint8_t position_known)
     {
         ctrl->pwm_enabled = 1u;
         motor_ctrl_pwm_enable();
-        ctrl->state = new_state;
+        ctrl->state = (uint8_t)MOTOR_CTRL_STATE_RUN;
     }
     __set_PRIMASK(primask);
-}
-
-static uint8_t motor_ctrl_is_reverse_requested(const motor_ctrl_t *ctrl)
-{
-    return ((ctrl->target_speed_rpm != 0) && ((ctrl->target_speed_rpm > 0) != (ctrl->if_ctrl.direction > 0.0f))) ? 1u : 0u;
+    return (ctrl->state == (uint8_t)MOTOR_CTRL_STATE_RUN) ? 1u : 0u;
 }
 
 /* ========================= 对外接口 | Public API ========================= */
@@ -278,14 +266,13 @@ static uint8_t motor_ctrl_is_reverse_requested(const motor_ctrl_t *ctrl)
 void motor_ctrl_init(void)
 {
     motor_ctrl_t *ctrl = &g_motor_ctrl;
-    const float current_bw_rad_s = FOC_TWO_PI * CURRENT_LOOP_BANDWIDTH_HZ;
     const float max_duty = motor_ctrl_pwm_get_max_duty();
 
     memset((void *)ctrl, 0, sizeof(motor_ctrl_t));
     ctrl->state = (uint8_t)MOTOR_CTRL_STATE_IDLE;
     ctrl->state_prev = (uint8_t)MOTOR_CTRL_STATE_IDLE;
-    ctrl->stage_prev = (uint8_t)FOC_IF_STAGE_ALIGN;
     ctrl->task_divider_period = (uint16_t)PWM_PERIODS_PER_MS;
+    ctrl->control_mode = (uint8_t)MOTOR_CTRL_MODE_SPEED;
 
     /* 线性调制区上限 | Linear voltage limit ratio: |u|max / vbus = (2*max_duty - 1) / sqrt(3) */
     if ((max_duty > 0.5f) && (max_duty <= 1.0f))
@@ -297,14 +284,12 @@ void motor_ctrl_init(void)
         ctrl->max_voltage_ratio = FOC_SQRT3_INV;
     }
 
-    /* 电流环零极点对消整定 | Pole-zero cancellation current PI: Kp = L*wc, Ki = R*wc */
-    foc_pi_set_gains(&ctrl->current_pi_d, (float)MOTOR_INDUCTANCE_D_H * current_bw_rad_s,
-                     (float)MOTOR_RESISTANCE_OHM * current_bw_rad_s, CONTROL_PWM_PERIOD_S);
-    foc_pi_set_gains(&ctrl->current_pi_q, (float)MOTOR_INDUCTANCE_Q_H * current_bw_rad_s,
-                     (float)MOTOR_RESISTANCE_OHM * current_bw_rad_s, CONTROL_PWM_PERIOD_S);
+    motor_ctrl_tune_nominal(ctrl);
     foc_pi_set_gains(&ctrl->speed_pi, SPEED_LOOP_KP_A_PER_RPM, SPEED_LOOP_KI_A_PER_RPM_S, CONTROL_TASK_PERIOD_S);
 
-    foc_smo_init(&ctrl->observer);
+    /* 编码器跟踪与校准 | Encoder tracking and calibration */
+    foc_enc_init(&ctrl->encoder);
+    foc_enc_calib_init(&ctrl->enc_calib);
 }
 
 void motor_ctrl_set_target(int32_t target_rpm)
@@ -320,28 +305,77 @@ void motor_ctrl_set_target(int32_t target_rpm)
     {
         target_rpm = -speed_limit;
     }
-
-    /* 低于切换转速按停机处理 | Targets below IF_SWITCH_SPEED_RPM map to stop */
-    if ((target_rpm != 0) && (foc_abs((float)target_rpm) < (float)IF_SWITCH_SPEED_RPM))
+    if ((target_rpm != 0) && (target_rpm < (int32_t)SPEED_MIN_RPM) && (target_rpm > -(int32_t)SPEED_MIN_RPM))
     {
-        target_rpm = 0;
+        target_rpm = 0; /* 低于最小转速按停机处理 | Below the minimum speed: stop */
     }
+    ctrl->control_mode = (uint8_t)MOTOR_CTRL_MODE_SPEED;
     ctrl->target_speed_rpm = target_rpm;
 
     if ((ctrl->state == (uint8_t)MOTOR_CTRL_STATE_IDLE) && (target_rpm != 0))
     {
-        motor_ctrl_start(ctrl, 0u);
+        (void)motor_ctrl_start(ctrl);
     }
 }
 
 int32_t motor_ctrl_get_target(void) { return g_motor_ctrl.target_speed_rpm; }
-void motor_ctrl_stop(void) { g_motor_ctrl.target_speed_rpm = 0; }
+
+void motor_ctrl_stop(void)
+{
+    /* 两种模式下都是: 回到速度模式、给定 0, 慢环把转速斜坡到 0 后关 PWM | Ramp to zero, then PWM off */
+    g_motor_ctrl.control_mode = (uint8_t)MOTOR_CTRL_MODE_SPEED;
+    g_motor_ctrl.target_speed_rpm = 0;
+}
+
+uint8_t motor_ctrl_set_position(float target_rev)
+{
+    motor_ctrl_t *ctrl = &g_motor_ctrl;
+    const float limit = POSITION_TARGET_LIMIT_REV;
+
+    if (target_rev > limit)
+    {
+        target_rev = limit;
+    }
+    else if (target_rev < -limit)
+    {
+        target_rev = -limit;
+    }
+    ctrl->position_target_rev = target_rev;
+    ctrl->control_mode = (uint8_t)MOTOR_CTRL_MODE_POSITION;
+    ctrl->target_speed_rpm = 0; /* 位置模式下转速给定不用 | Not used in position mode */
+
+    if (ctrl->state == (uint8_t)MOTOR_CTRL_STATE_IDLE)
+    {
+        return motor_ctrl_start(ctrl);
+    }
+    return 1u; /* 运行中切入: 位置轨迹从实测位置和转速接着走 (见慢环) | bumpless while running */
+}
+
+float motor_ctrl_get_position(void) { return g_motor_ctrl.position_rev; }
+
+void motor_ctrl_set_position_zero(void)
+{
+    motor_ctrl_t *ctrl = &g_motor_ctrl;
+
+    /* 位置给定 / 目标随零点平移, 电机不动作 | Shift the references with the zero, the motor does not move */
+    ctrl->position_target_rev -= ctrl->position_rev;
+    ctrl->position_ref_rev -= ctrl->position_rev;
+    ctrl->speed_cmd_prev_rpm = ctrl->speed_rpm;
+    foc_enc_reset_position(&ctrl->encoder);
+}
 
 uint8_t motor_ctrl_clear_fault(void)
 {
     motor_ctrl_t *ctrl = &g_motor_ctrl;
     uint32_t primask = __get_PRIMASK();
     uint8_t had_fault;
+
+    /* 静止序列未正常收尾 (如快环跳闸后直接清障): 先收尾并恢复整定 | Finish a dangling sequence */
+    if (foc_enc_calib_is_active(&ctrl->enc_calib) != 0u)
+    {
+        foc_enc_calib_stop(&ctrl->enc_calib);
+        motor_ctrl_output_off(ctrl);
+    }
 
     __disable_irq();
     had_fault = (ctrl->fault != 0u) ? 1u : 0u;
@@ -352,7 +386,14 @@ uint8_t motor_ctrl_clear_fault(void)
     }
     ctrl->fault = 0u;
     ctrl->target_speed_rpm = 0;
+    ctrl->control_mode = (uint8_t)MOTOR_CTRL_MODE_SPEED;
     ctrl->state = (uint8_t)MOTOR_CTRL_STATE_IDLE;
+    if (ctrl->encoder.fault != 0U)
+    {
+        ctrl->encoder.inited = 0U; /* 下一帧有效数据重新建立位置 | Re-establish the position on the next valid frame */
+    }
+    ctrl->encoder.fault = 0U; /* 编码器故障也是锁存的, 一并清 | Clear the latched encoder fault too */
+    ctrl->encoder.consec_invalid = 0U;
     __set_PRIMASK(primask);
     return had_fault;
 }
@@ -360,18 +401,100 @@ uint8_t motor_ctrl_clear_fault(void)
 uint8_t motor_ctrl_get_state(void) { return g_motor_ctrl.state; }
 uint8_t motor_ctrl_get_fault(void) { return g_motor_ctrl.fault; }
 uint8_t motor_ctrl_is_running(void) { return (g_motor_ctrl.pwm_enabled != 0u) ? 1u : 0u; }
+uint8_t motor_ctrl_get_mode(void) { return g_motor_ctrl.control_mode; }
 int32_t motor_ctrl_get_speed_rpm(void) { return (int32_t)g_motor_ctrl.speed_rpm; }
 float motor_ctrl_get_vbus(void) { return g_motor_ctrl.vbus; }
 float motor_ctrl_get_id(void) { return g_motor_ctrl.id; }
 float motor_ctrl_get_iq(void) { return g_motor_ctrl.iq; }
 uint8_t motor_ctrl_get_tick(void) { return g_motor_ctrl.tick; }
 
-void motor_ctrl_set_feedback(float ia, float ib, float ic, float vbus)
+void motor_ctrl_set_feedback(float ia, float ib, float ic, float vbus, uint16_t encoder_raw,
+                             uint8_t encoder_valid, uint8_t encoder_roll)
 {
     g_motor_ctrl.ia = ia;
     g_motor_ctrl.ib = ib;
     g_motor_ctrl.ic = ic;
     g_motor_ctrl.vbus = vbus;
+    g_motor_ctrl.encoder_raw = encoder_raw;
+    g_motor_ctrl.encoder_valid = encoder_valid;
+    g_motor_ctrl.encoder_roll = encoder_roll;
+}
+
+/* ========================= 静止序列 | Standstill sequences ========================= */
+
+/* 进入静止序列的公共部分: 关桥臂 -> 清状态 -> 保守整定 -> 原子提交
+ * | Common entry of a standstill sequence: clear, conservative tuning, commit atomically */
+static uint8_t motor_ctrl_sequence_enter(motor_ctrl_t *ctrl, uint8_t new_state)
+{
+    uint32_t primask;
+
+    motor_ctrl_output_off(ctrl);
+    ctrl->stop_ms = 0u;
+    ctrl->following_ms = 0u;
+    ctrl->overcurrent_count = 0u;
+    ctrl->speed_ref_rpm = 0.0f;
+    ctrl->control_mode = (uint8_t)MOTOR_CTRL_MODE_SPEED;
+    ctrl->state_prev = new_state;
+
+    /* 电流环按安全小电机参数保守整定 (见 MOTOR_CTRL_CALIB_SAFE_xxx) | Conservative current-loop tuning */
+    motor_ctrl_tune_current_loop(ctrl, MOTOR_CTRL_CALIB_SAFE_RS_OHM, MOTOR_CTRL_CALIB_SAFE_LD_H,
+                                 MOTOR_CTRL_CALIB_SAFE_LQ_H);
+
+    primask = __get_PRIMASK();
+    __disable_irq();
+    if (ctrl->fault == 0u)
+    {
+        ctrl->pwm_enabled = 1u;
+        motor_ctrl_pwm_enable();
+        ctrl->state = new_state;
+    }
+    __set_PRIMASK(primask);
+    return (ctrl->state == new_state) ? 1u : 0u;
+}
+
+/* 停机条件: IDLE、无故障、无转速指令 | Idle, no fault, no motion command */
+static uint8_t motor_ctrl_sequence_allowed(const motor_ctrl_t *ctrl)
+{
+    return ((ctrl->state == (uint8_t)MOTOR_CTRL_STATE_IDLE) && (ctrl->fault == 0u) &&
+            (ctrl->target_speed_rpm == 0) && (ctrl->pwm_enabled == 0u))
+               ? 1u
+               : 0u;
+}
+
+/* ---- 编码器校准 | Encoder calibration ---- */
+
+uint8_t motor_ctrl_encoder_calibrate_start(void)
+{
+    motor_ctrl_t *ctrl = &g_motor_ctrl;
+
+    if ((foc_enc_calib_start(&ctrl->enc_calib, &ctrl->encoder) == 0u) || (motor_ctrl_sequence_allowed(ctrl) == 0u))
+    {
+        return 0u;
+    }
+    return motor_ctrl_sequence_enter(ctrl, (uint8_t)MOTOR_CTRL_STATE_ENC_CALIB);
+}
+
+void motor_ctrl_encoder_calibrate_abort(void)
+{
+    motor_ctrl_t *ctrl = &g_motor_ctrl;
+
+    if (foc_enc_calib_is_active(&ctrl->enc_calib) == 0u)
+    {
+        return;
+    }
+    foc_enc_calib_stop(&ctrl->enc_calib);
+    motor_ctrl_output_off(ctrl);
+    motor_ctrl_set_state(ctrl, (uint8_t)MOTOR_CTRL_STATE_IDLE);
+}
+
+uint8_t motor_ctrl_encoder_calibrate_get_state(void)
+{
+    return g_motor_ctrl.enc_calib.state;
+}
+
+uint8_t motor_ctrl_is_calibrated(void)
+{
+    return g_motor_ctrl.encoder.calibrated;
 }
 
 /* ========================= 快环 (20kHz ISR) | Fast Loop ========================= */
@@ -381,18 +504,17 @@ void motor_ctrl_isr(void)
     motor_ctrl_t *ctrl = &g_motor_ctrl;
     foc_alpha_beta_t i_alpha_beta;
     foc_alpha_beta_t u_alpha_beta;
-    foc_alpha_beta_t u_alpha_beta_applied;
     foc_dq_t i_dq;
     foc_dq_t u_dq;
     foc_svpwm_t svpwm;
     float sin_theta;
     float cos_theta;
-    float sin_sample_theta;
-    float cos_sample_theta;
-    float theta;
+    float sin_out_theta;
+    float cos_out_theta;
+    float theta = 0.0f;
+    float theta_out;
     float max_voltage;
     float max_uq;
-    uint8_t is_run;
 
     /* 1) 软件过流检测 (连续 N 拍确认) | Software overcurrent check */
     if (ctrl->pwm_enabled != 0u)
@@ -411,16 +533,19 @@ void motor_ctrl_isr(void)
         }
     }
 
-    /* 2) 桥臂关断输出 50% 零矢量, 桥臂使能执行 FOC 控制 | Bridge off -> 50% duty, else run FOC */
+    /* 2) 编码器跟踪 (停机时也跟踪, 转速 / 位置保持新鲜) | Encoder tracking, also while idle */
+    foc_enc_update(&ctrl->encoder, ctrl->encoder_raw, ctrl->encoder_valid, ctrl->encoder_roll);
+    ctrl->speed_rpm = ctrl->encoder.speed_rpm;
+    ctrl->position_rev = ctrl->encoder.position_rev;
+
+    /* 3) 桥臂关断输出 50% 零矢量, 桥臂使能执行 FOC 控制 | Bridge off -> 50% duty, else run FOC */
     if (ctrl->pwm_enabled == 0u)
     {
         ctrl->overcurrent_count = 0u;
         ctrl->id = 0.0f;
         ctrl->iq = 0.0f;
-        ctrl->ualpha_output = 0.0f;
-        ctrl->ubeta_output = 0.0f;
-        ctrl->ualpha_applied = 0.0f;
-        ctrl->ubeta_applied = 0.0f;
+        ctrl->ud = 0.0f;
+        ctrl->uq = 0.0f;
         svpwm.duty[0] = 0.5f;
         svpwm.duty[1] = 0.5f;
         svpwm.duty[2] = 0.5f;
@@ -428,68 +553,79 @@ void motor_ctrl_isr(void)
     }
     else
     {
-        /* 3) Clarke + 观测器 (输入为上拍实际作用电压) | Clarke + SMO (using last applied voltage) */
+        /* 4) 状态切换 (清电流环积分器) 与编码器故障 | State change & encoder loss */
+        if (ctrl->state != ctrl->state_prev)
+        {
+            foc_pi_reset(&ctrl->current_pi_d);
+            foc_pi_reset(&ctrl->current_pi_q);
+            ctrl->state_prev = ctrl->state;
+        }
+        if (ctrl->encoder.fault != 0U)
+        {
+            motor_ctrl_trip(ctrl, MOTOR_CTRL_FAULT_SENSOR); /* 电流环用的角度不可信, 立即关输出 | Angle lost */
+        }
+
+        /* 5) Clarke 变换 | Clarke transform */
         foc_clarke_transform(ctrl->ia, ctrl->ib, ctrl->ic, &i_alpha_beta);
-        motor_ctrl_calculate_applied_voltage(ctrl, ctrl->ualpha_applied, ctrl->ubeta_applied,
-                                             &u_alpha_beta_applied.alpha, &u_alpha_beta_applied.beta);
-        foc_smo_update(&ctrl->observer, u_alpha_beta_applied.alpha, u_alpha_beta_applied.beta,
-                       i_alpha_beta.alpha, i_alpha_beta.beta);
 
-        /* 4) 处理状态/阶段切换 (含投影切换) | Process state/stage transitions */
-        motor_ctrl_process_state_switch(ctrl);
-        is_run = (ctrl->state == (uint8_t)MOTOR_CTRL_STATE_RUN) ? 1u : 0u;
-
-        /* 5) 角度与电流给定选择 | Select control angle & current references */
-        if (is_run != 0u)
+        /* 6) 角度与电流给定选择 | Select the control angle & current references */
+        switch (ctrl->state)
         {
-            theta = ctrl->observer.theta;
-        }
-        else
-        {
-            foc_if_update(&ctrl->if_ctrl);
-            theta = ctrl->if_ctrl.theta;
-            ctrl->id_ref = ctrl->if_ctrl.id_ref;
-            ctrl->iq_ref = ctrl->if_ctrl.iq_ref;
+        case (uint8_t)MOTOR_CTRL_STATE_RUN:
+            /* 闭环: 编码器电角度 (已补偿到采样时刻), id = 0, iq 来自慢环速度环
+             * | Closed loop: encoder angle, iq from the slow speed loop */
+            theta = ctrl->encoder.theta_e_rad;
+            ctrl->id_ref = CURRENT_LOOP_D_REF_A;
+            break;
+
+        case (uint8_t)MOTOR_CTRL_STATE_ENC_CALIB:
+            /* 校准: 电流矢量由校准模块给定, 慢速拖动不需要延迟补偿 | Calibration drag */
+            foc_enc_calib_isr(&ctrl->enc_calib, &ctrl->encoder);
+            theta = foc_wrap_2pi(ctrl->enc_calib.theta_cmd);
+            ctrl->id_ref = ctrl->enc_calib.id_ref;
+            ctrl->iq_ref = 0.0f;
+            break;
+
+        default:
+            theta = ctrl->encoder.theta_e_rad;
+            break;
         }
 
-        /* 6) Park 变换 (闭环电流用采样时刻角 theta_s = theta - we*1.5*Ts) | Park transform */
+        /* 7) Park 变换 (采样时刻角) | Park transform at the sampling-time angle */
         foc_sincos(theta, &sin_theta, &cos_theta);
-        if (is_run != 0u)
-        {
-            foc_sincos(theta - ctrl->observer.omega_e * MOTOR_CTRL_VOLTAGE_DELAY_PWM_PERIODS * CONTROL_PWM_PERIOD_S,
-                       &sin_sample_theta, &cos_sample_theta);
-        }
-        else
-        {
-            sin_sample_theta = sin_theta;
-            cos_sample_theta = cos_theta;
-        }
-        foc_park_transform(&i_alpha_beta, sin_sample_theta, cos_sample_theta, &i_dq);
+        foc_park_transform(&i_alpha_beta, sin_theta, cos_theta, &i_dq);
         ctrl->id = i_dq.d;
         ctrl->iq = i_dq.q;
+        ctrl->theta_e_rad = theta;
 
-        /* 7) 电流环 PI + 圆形电压限幅 (d 轴优先) | Current PI + circular voltage limit (d-axis priority):
+        /* 电流环 PI + 圆形电压限幅 (d 轴优先) | Current PI + circular voltage limit (d-axis priority):
          *    |ud| <= u_max,  |uq| <= sqrt(u_max^2 - ud^2),  u_max = vbus * max_voltage_ratio */
         max_voltage = ctrl->vbus * ctrl->max_voltage_ratio;
         u_dq.d = foc_pi_run(&ctrl->current_pi_d, ctrl->id_ref - i_dq.d, max_voltage, -max_voltage);
         max_uq = sqrtf((max_voltage - u_dq.d) * (max_voltage + u_dq.d));
         u_dq.q = foc_pi_run(&ctrl->current_pi_q, ctrl->iq_ref - i_dq.q, max_uq, -max_uq);
+        ctrl->ud = u_dq.d;
+        ctrl->uq = u_dq.q;
 
-        /* 8) 反 Park + 电压流水 + SVPWM 发波 | Inv-Park + voltage pipeline + SVPWM */
-        foc_inverse_park_transform(&u_dq, sin_theta, cos_theta, &u_alpha_beta);
-        ctrl->ualpha_applied = ctrl->ualpha_output;
-        ctrl->ubeta_applied = ctrl->ubeta_output;
-        ctrl->ualpha_output = u_alpha_beta.alpha;
-        ctrl->ubeta_output = u_alpha_beta.beta;
+        /* 8) 反 Park (电压作用时刻角) + SVPWM 发波 | Inv-Park at the voltage-time angle + SVPWM */
+        if (ctrl->state == (uint8_t)MOTOR_CTRL_STATE_RUN)
+        {
+            theta_out = theta + ctrl->encoder.omega_e_rad_s * MOTOR_CTRL_VOLTAGE_DELAY_PWM_PERIODS * CONTROL_PWM_PERIOD_S;
+        }
+        else
+        {
+            theta_out = theta; /* 校准是慢速拖动 | The calibration drag is slow */
+        }
+        foc_sincos(theta_out, &sin_out_theta, &cos_out_theta);
+        foc_inverse_park_transform(&u_dq, sin_out_theta, cos_out_theta, &u_alpha_beta);
         foc_svpwm_calculate_duty(u_alpha_beta.alpha, u_alpha_beta.beta, ctrl->vbus, &svpwm);
         motor_ctrl_pwm_generate(svpwm.duty);
     }
 
-    /* 9) 1ms 节拍与观测转速刷新 | 1ms tick & speed_rpm = we * 60 / (2*pi*P) */
+    /* 9) 1ms 节拍 | 1ms tick */
     if (++ctrl->task_divider_count >= ctrl->task_divider_period)
     {
         ctrl->task_divider_count = 0u;
-        ctrl->speed_rpm = ctrl->observer.omega_e * MOTOR_CTRL_ELEC_SPEED_TO_RPM;
         ctrl->tick = (uint8_t)(ctrl->tick + 1u);
     }
 }
@@ -537,10 +673,106 @@ static void motor_ctrl_protect_task_1ms(motor_ctrl_t *ctrl)
     }
 }
 
+/* RUN 态 1ms: 位置轨迹 -> 位置环 P -> 转速斜坡 -> 速度环 PI; 停机时斜坡到 0 后关输出
+ * | RUN (1 ms): position profile, position P, speed ramp, speed PI; stop by ramping to zero */
+static void motor_ctrl_run_task_1ms(motor_ctrl_t *ctrl)
+{
+    const uint8_t is_position = (ctrl->control_mode == (uint8_t)MOTOR_CTRL_MODE_POSITION) ? 1u : 0u;
+    const uint8_t stop_requested = ((is_position == 0u) && (ctrl->target_speed_rpm == 0)) ? 1u : 0u;
+    const float speed = ctrl->speed_rpm;
+    const float iq_limit = SPEED_LOOP_OUTPUT_LIMIT_A;
+    float speed_cmd_rpm;
+    float iq_ff = 0.0f;
+
+    if (is_position != 0u)
+    {
+        const float position = ctrl->position_rev;
+
+        /* 位置给定轨迹 (速度限 / 加速度限 / 减速曲线), 其速度直接前馈到转速指令
+         * | Trapezoidal position reference; its velocity feeds forward to the speed command */
+        motor_ctrl_position_profile(ctrl);
+        speed_cmd_rpm = (POSITION_LOOP_VEL_FF * ctrl->position_vel_ref_rpm) +
+                        (POSITION_LOOP_KP_PER_S * (ctrl->position_ref_rev - position) * 60.0f);
+        speed_cmd_rpm = foc_clamp(speed_cmd_rpm, -POSITION_LOOP_SPEED_LIMIT_RPM, POSITION_LOOP_SPEED_LIMIT_RPM);
+
+#if (POSITION_LOOP_ACCEL_FF_ENABLE != 0)
+        if (MOTOR_ROTOR_INERTIA_KG_M2 > 0.0f)
+        {
+            /* 加速度前馈: T = J * alpha, iq_ff = T / Kt (alpha 由转速指令的一阶差分得到, 限幅)
+             * | Acceleration feed-forward: iq = J * alpha / Kt */
+            const float accel_rpm_s = foc_clamp((speed_cmd_rpm - ctrl->speed_cmd_prev_rpm) * (1.0f / CONTROL_TASK_PERIOD_S),
+                                                -POSITION_LOOP_ACCEL_RPM_PER_S, POSITION_LOOP_ACCEL_RPM_PER_S);
+
+            iq_ff = MOTOR_ROTOR_INERTIA_KG_M2 * (FOC_TWO_PI * accel_rpm_s / 60.0f) / MOTOR_CTRL_TORQUE_CONST_NM_PER_A;
+        }
+#endif
+
+        /* 跟随误差保护: 实际位置落后轨迹给定太多 (堵转 / 失步) | Following-error protection */
+        if (foc_abs(ctrl->position_ref_rev - position) > POSITION_LOOP_FOLLOWING_ERROR_REV)
+        {
+            if (++ctrl->following_ms >= POSITION_LOOP_FOLLOWING_ERROR_MS)
+            {
+                motor_ctrl_trip(ctrl, MOTOR_CTRL_FAULT_FOLLOWING);
+                return;
+            }
+        }
+        else
+        {
+            ctrl->following_ms = 0u;
+        }
+    }
+    else
+    {
+        /* 速度模式: 位置轨迹跟随实测位置和转速, 运行中切入位置模式时无突跳
+         * | Speed mode: the profile tracks the measured position & speed (bumpless mode change) */
+        speed_cmd_rpm = (float)ctrl->target_speed_rpm;
+        ctrl->position_ref_rev = ctrl->position_rev;
+        ctrl->position_vel_ref_rpm = speed;
+        ctrl->following_ms = 0u;
+    }
+    ctrl->speed_cmd_rpm = speed_cmd_rpm;
+    ctrl->speed_cmd_prev_rpm = speed_cmd_rpm;
+
+    /* 转速给定: 速度模式做斜坡; 位置模式的位置环输出已经是平滑的轨迹速度 (+ 比例修正), 再限斜率只会
+     * 增加滞后, 直接给速度环 | Speed reference: ramped in speed mode, passed straight through in position mode */
+    if (is_position != 0u)
+    {
+        ctrl->speed_ref_rpm = speed_cmd_rpm;
+    }
+    else
+    {
+        ctrl->speed_ref_rpm = motor_ctrl_ramp_step(ctrl->speed_ref_rpm, speed_cmd_rpm,
+                                                   SPEED_ACCELERATION_RPM_PER_S, SPEED_DECELERATION_RPM_PER_S);
+    }
+
+    /* 停机: 给定和实测转速都到 0, 稳住一小段时间后关输出回 IDLE | Stop: at zero, hold, then PWM off */
+    if ((stop_requested != 0u) && (ctrl->speed_ref_rpm == 0.0f) && (foc_abs(speed) < SPEED_STOP_RPM))
+    {
+        if (++ctrl->stop_ms >= MOTOR_CTRL_STOP_HOLD_MS)
+        {
+            motor_ctrl_output_off(ctrl);
+            motor_ctrl_set_state(ctrl, (uint8_t)MOTOR_CTRL_STATE_IDLE);
+            return;
+        }
+    }
+    else
+    {
+        ctrl->stop_ms = 0u;
+    }
+
+    /* 速度环 PI: iq_ref = PI(speed_ref - speed), 位置模式再加加速度前馈。foc_pi_run 的限幅参数是 (上限, 下限)
+     * | Speed PI (+ accel FF); the limits are passed as (max, min) */
+    ctrl->iq_ref = foc_pi_run(&ctrl->speed_pi, ctrl->speed_ref_rpm - speed, iq_limit, -iq_limit);
+    if (iq_ff != 0.0f)
+    {
+        ctrl->iq_ref = foc_clamp(ctrl->iq_ref + iq_ff, -iq_limit, iq_limit);
+    }
+    ctrl->iq_ff_a = iq_ff;
+}
+
 void motor_ctrl_task(void)
 {
     motor_ctrl_t *ctrl = &g_motor_ctrl;
-    float feedback_rpm;
 
     if (ctrl->tick == ctrl->last_tick)
     {
@@ -548,105 +780,76 @@ void motor_ctrl_task(void)
     }
     ctrl->last_tick = ctrl->tick;
 
+    /* 256ms 平均 (诊断) | 256 ms means for diagnostics */
+    ctrl->diag_id_acc += ctrl->id;
+    ctrl->diag_iq_acc += ctrl->iq;
+    ctrl->diag_speed_acc += ctrl->speed_rpm;
+    if (++ctrl->diag_n >= 256u)
+    {
+        ctrl->id_avg = ctrl->diag_id_acc * (1.0f / 256.0f);
+        ctrl->iq_avg = ctrl->diag_iq_acc * (1.0f / 256.0f);
+        ctrl->speed_avg_rpm = ctrl->diag_speed_acc * (1.0f / 256.0f);
+        ctrl->diag_id_acc = 0.0f;
+        ctrl->diag_iq_acc = 0.0f;
+        ctrl->diag_speed_acc = 0.0f;
+        ctrl->diag_n = 0u;
+    }
+
     motor_ctrl_protect_task_1ms(ctrl);
+
+    /* 校准被快环跳闸 (过流等) 打断: 状态机已被切到 FAULT, 让校准模块同步收尾并恢复整定
+     * | A calibration interrupted by a fast-loop trip: finish and restore the tuning */
+    if ((ctrl->state != (uint8_t)MOTOR_CTRL_STATE_ENC_CALIB) && (foc_enc_calib_is_active(&ctrl->enc_calib) != 0u))
+    {
+        foc_enc_calib_stop(&ctrl->enc_calib);
+        motor_ctrl_output_off(ctrl);
+    }
+
     if (ctrl->state == (uint8_t)MOTOR_CTRL_STATE_FAULT)
     {
         return;
     }
 
-    feedback_rpm = ctrl->speed_rpm;
+    /* 编码器读数丢失 (快环只在桥臂使能时跳闸): 停机状态也报故障, 起动前必须先排除并清障
+     * | Encoder lost while idle: latch it as well (the fast loop trips only while enabled) */
+    if (ctrl->encoder.fault != 0U)
+    {
+        motor_ctrl_trip(ctrl, MOTOR_CTRL_FAULT_SENSOR);
+        return;
+    }
 
     switch (ctrl->state)
     {
     case (uint8_t)MOTOR_CTRL_STATE_IDLE:
         break;
 
-    case (uint8_t)MOTOR_CTRL_STATE_ALIGN:
-    case (uint8_t)MOTOR_CTRL_STATE_RAMP:
-        if (ctrl->target_speed_rpm == 0)
+    case (uint8_t)MOTOR_CTRL_STATE_ENC_CALIB:
+        /* 推进校准状态机; 结束后关输出回 IDLE, 成功就把结果交给编码器跟踪
+         * | Advance the calibration; on success apply it to the encoder tracking */
+        foc_enc_calib_task_1ms(&ctrl->enc_calib, &ctrl->encoder, (ctrl->target_speed_rpm != 0) ? 1u : 0u);
+        if (foc_enc_calib_is_active(&ctrl->enc_calib) == 0u)
         {
-            motor_ctrl_return_to_idle(ctrl);
-            break;
-        }
-        if (motor_ctrl_is_reverse_requested(ctrl) != 0u)
-        {
-            motor_ctrl_return_to_idle(ctrl);
-            motor_ctrl_start(ctrl, 0u);
-            break;
-        }
+            motor_ctrl_output_off(ctrl);
+            if (ctrl->enc_calib.state == (uint8_t)FOC_ENC_CALIB_DONE)
+            {
+                uint32_t primask = __get_PRIMASK();
 
-        foc_if_task_1ms(&ctrl->if_ctrl, feedback_rpm, foc_smo_get_emf_amplitude(&ctrl->observer));
-        if (ctrl->if_ctrl.fault != FOC_IF_FAULT_NONE)
-        {
-            motor_ctrl_trip(ctrl, (ctrl->if_ctrl.fault == FOC_IF_FAULT_LOST_SYNC) ? MOTOR_CTRL_FAULT_STALL : MOTOR_CTRL_FAULT_START_FAILED);
-        }
-        else if (ctrl->if_ctrl.stage == FOC_IF_STAGE_RAMP)
-        {
-            motor_ctrl_set_state(ctrl, (uint8_t)MOTOR_CTRL_STATE_RAMP);
+                /* 三个参数作为一个整体交给快环 | Hand the three values to the ISR as one update */
+                __disable_irq();
+                foc_enc_set_calibration(&ctrl->encoder, ctrl->enc_calib.pole_pairs, ctrl->enc_calib.direction,
+                                        ctrl->enc_calib.offset_rad);
+                __set_PRIMASK(primask);
+            }
+            motor_ctrl_set_state(ctrl, (uint8_t)MOTOR_CTRL_STATE_IDLE);
         }
         break;
 
     case (uint8_t)MOTOR_CTRL_STATE_RUN:
-        /* 投影后 d 轴电流给定按斜坡递减到 CURRENT_LOOP_D_REF_A | Ramp projected Id down to target */
-        if (ctrl->id_ref != CURRENT_LOOP_D_REF_A)
-        {
-            ctrl->id_ref = motor_ctrl_ramp_step(ctrl->id_ref, CURRENT_LOOP_D_REF_A,
-                                                ctrl->if_ctrl.id_ramp_a_per_s, ctrl->if_ctrl.id_ramp_a_per_s);
-        }
-
-        /* 停机或换向: 闭环减速到切换转速并稳住后再转开环拖停 | Stop/reverse -> decel to switch speed first */
-        if ((ctrl->target_speed_rpm == 0) || (motor_ctrl_is_reverse_requested(ctrl) != 0u))
-        {
-            const float switch_speed = ctrl->if_ctrl.direction * (float)IF_SWITCH_SPEED_RPM;
-
-            ctrl->speed_ref_rpm = motor_ctrl_ramp_step(ctrl->speed_ref_rpm, switch_speed,
-                                                       SPEED_ACCELERATION_RPM_PER_S, SPEED_DECELERATION_RPM_PER_S);
-            ctrl->iq_ref = foc_pi_run(&ctrl->speed_pi, ctrl->speed_ref_rpm - feedback_rpm,
-                                      SPEED_LOOP_OUTPUT_LIMIT_A, -SPEED_LOOP_OUTPUT_LIMIT_A);
-            if ((ctrl->speed_ref_rpm == switch_speed) && (++ctrl->settle_ms >= MOTOR_CTRL_DECELERATION_SETTLE_MS))
-            {
-                ctrl->settle_ms = 0u;
-                motor_ctrl_set_state(ctrl, (uint8_t)MOTOR_CTRL_STATE_DECELERATION);
-            }
-            break;
-        }
-        ctrl->settle_ms = 0u;
-
-        /* 速度斜坡 + 速度环 PI | Speed ramp + PI: iq_ref = PI(speed_ref - speed_rpm) */
-        ctrl->speed_ref_rpm = motor_ctrl_ramp_step(ctrl->speed_ref_rpm, (float)ctrl->target_speed_rpm,
-                                                   SPEED_ACCELERATION_RPM_PER_S, SPEED_DECELERATION_RPM_PER_S);
-        ctrl->iq_ref = foc_pi_run(&ctrl->speed_pi, ctrl->speed_ref_rpm - feedback_rpm,
-                                  SPEED_LOOP_OUTPUT_LIMIT_A, -SPEED_LOOP_OUTPUT_LIMIT_A);
-
-        /* 闭环失步检测 | Closed-loop lost-sync: |speed_ref| > n_sw && |n| < 0.5*|speed_ref| */
-        if ((foc_abs(ctrl->speed_ref_rpm) > (float)IF_SWITCH_SPEED_RPM) &&
-            (foc_abs(feedback_rpm) < MOTOR_CTRL_LOST_SYNC_SPEED_RATIO * foc_abs(ctrl->speed_ref_rpm)))
-        {
-            if (++ctrl->lost_sync_ms >= MOTOR_CTRL_LOST_SYNC_CONFIRM_MS)
-            {
-                motor_ctrl_trip(ctrl, MOTOR_CTRL_FAULT_LOST_SYNC);
-            }
-        }
-        else
-        {
-            ctrl->lost_sync_ms = 0u;
-        }
-        break;
-
-    case (uint8_t)MOTOR_CTRL_STATE_DECELERATION:
-        foc_if_task_1ms(&ctrl->if_ctrl, feedback_rpm, 0.0f);
-        if (foc_if_is_stopped(&ctrl->if_ctrl))
-        {
-            motor_ctrl_return_to_idle(ctrl);
-            if (ctrl->target_speed_rpm != 0)
-            {
-                motor_ctrl_start(ctrl, 1u);
-            }
-        }
+        motor_ctrl_run_task_1ms(ctrl);
         break;
 
     default:
-        motor_ctrl_trip(ctrl, MOTOR_CTRL_FAULT_LOST_SYNC);
+        motor_ctrl_trip(ctrl, MOTOR_CTRL_FAULT_SENSOR);
         break;
     }
 }

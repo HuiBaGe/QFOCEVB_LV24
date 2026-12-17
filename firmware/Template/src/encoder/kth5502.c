@@ -1,55 +1,30 @@
 /**
  * \file kth5502.c
- * \brief KTH5502LVPS 磁编码器驱动: 协议解析 / CRC 覆盖格式自动识别 / 初始化状态机
+ * \brief KTH5502 磁编码器驱动: 协议解析 / CRC 覆盖格式自动识别 / 初始化状态机 / 周期读数
+ *        KTH5502 driver: frame parsing, CRC coverage auto-detection, init state machine, sampling
  *
- * 与硬件无关 (可在主机上做单元测试); 三线 GPIO 时序见 kth5502_bus.c。
+ * 与硬件无关; 三线 SPI 帧时序见 kth5502_bus.c (硬件 SPI0 收 + 软件发命令字节)。
  */
+#include <string.h>
 #include "kth5502.h"
 
 typedef enum
 {
     KTH_ST_WAIT_POWER = 0, /* 上电延时, 期间不通信 */
+    KTH_ST_EXIT,           /* 退出测量模式 (MCU 复位不会复位芯片), 等一个测量周期 */
     KTH_ST_CONFIG,         /* 配置寄存器并进入连续测量模式 */
     KTH_ST_CRC_DETECT,     /* CRC 覆盖格式识别 */
     KTH_ST_RUN             /* 周期读角度 (电流环中断调用 kth5502_sample) */
 } kth_state_t;
 
+/* 退出测量模式后等待的时间 [ms]: 手册要求等一个测量周期再做其他操作 (出厂滤波深度下实测约 0.7ms) */
+#define KTH5502_EXIT_WAIT_MS 5U
+
 /* CRC 关闭时的跳变过滤: 相邻两帧 (一个 PWM 周期) 机械角跳变超过此值视为坏帧。
  * 8192 = 45 度, 相当于 150000rpm, 真实运动不可能达到 */
 #define KTH5502_JUMP_THR 8192
 
-typedef struct
-{
-    /* 中断与主循环共享, 均为单次访问即原子 */
-    volatile uint16_t raw;        /* 最近一帧有效角度原始值 */
-    volatile uint8_t valid;       /* 最近一帧是否有效 */
-    volatile uint8_t status;      /* 最近一帧 Status */
-    volatile uint16_t consec_err; /* 连续坏帧数 */
-    volatile uint32_t total_err;  /* 累计坏帧数 */
-    volatile uint32_t total_ok;   /* 累计有效帧数 */
-
-    /* 仅主循环在进入 RUN 之前访问 */
-    uint8_t flags;
-    int8_t crc_variant;
-    uint8_t state;
-    uint16_t powerup_ms;
-    uint8_t det_frames;
-    uint8_t det_valid;
-    uint8_t det_vote[KTH5502_CRC_VARIANT_NUM];
-
-    /* 中断访问: 识别阶段得票并列的格式 (转子恰停在角度为 0 等退化位置时无法区分),
-     * 位图非 0 表示 crc_variant 暂定, 待角度变化后的第一帧再最终判定 */
-    uint8_t crc_tie_mask;
-
-    /* 跳变过滤状态 (仅中断访问) */
-    uint16_t pend_raw;
-    uint8_t pend_cnt;
-    uint8_t jump_inited; /* 跳变过滤已有参考帧 */
-
-    uint8_t crc_tab[256]; /* CRC8/ITU 查表表 */
-} kth5502_dev_t;
-
-static kth5502_dev_t s_kth;
+kth5502_dev_t g_kth5502;
 
 /* -------------------------------------------------------------------------- */
 /*  CRC8/ITU: poly=0x07, init=0x00, MSB 先行, 结果异或 0x55                      */
@@ -60,7 +35,7 @@ static uint8_t kth_crc8_update(uint8_t crc, const uint8_t *data, uint8_t len)
 {
     while ((len--) != 0U)
     {
-        crc = s_kth.crc_tab[(uint8_t)(crc ^ *data++)];
+        crc = g_kth5502.crc_tab[(uint8_t)(crc ^ *data++)];
     }
     return crc;
 }
@@ -85,7 +60,7 @@ static void kth_crc_tab_init(void)
                 crc = (uint8_t)(crc << 1);
             }
         }
-        s_kth.crc_tab[i] = crc;
+        g_kth5502.crc_tab[i] = crc;
     }
 }
 
@@ -133,13 +108,13 @@ static uint8_t kth_check_angle_frame(const uint8_t *rx, uint16_t *raw_out)
     }
     ang = (uint16_t)(((uint16_t)rx[1] << 8) | rx[2]);
 
-    if (s_kth.crc_variant != KTH5502_CRC_NONE)
+    if (g_kth5502.crc_variant != KTH5502_CRC_NONE)
     {
-        if (kth_crc_match((uint8_t)s_kth.crc_variant, rx) == 0U)
+        if (kth_crc_match((uint8_t)g_kth5502.crc_variant, rx) == 0U)
         {
             /* CRC 不符: 若格式尚待定 (识别时几种格式并列), 用这一帧在并列的格式里重新判定;
              * 转子停在角度 0 时各格式的 CRC 相同, 角度一动就能区分 */
-            if (s_kth.crc_tie_mask == 0U)
+            if (g_kth5502.crc_tie_mask == 0U)
             {
                 return 0U;
             }
@@ -149,7 +124,7 @@ static uint8_t kth_check_angle_frame(const uint8_t *rx, uint16_t *raw_out)
 
                 for (v = 0U; v < KTH5502_CRC_VARIANT_NUM; v++)
                 {
-                    if (((s_kth.crc_tie_mask & (uint8_t)(1U << v)) != 0U) &&
+                    if (((g_kth5502.crc_tie_mask & (uint8_t)(1U << v)) != 0U) &&
                         (kth_crc_match(v, rx) != 0U))
                     {
                         mask = (uint8_t)(mask | (uint8_t)(1U << v));
@@ -163,56 +138,56 @@ static uint8_t kth_check_angle_frame(const uint8_t *rx, uint16_t *raw_out)
                 {
                     if ((mask & (uint8_t)(1U << v)) != 0U)
                     {
-                        s_kth.crc_variant = (int8_t)v;
+                        g_kth5502.crc_variant = (int8_t)v;
                         break;
                     }
                 }
-                s_kth.crc_tie_mask = mask;
+                g_kth5502.crc_tie_mask = mask;
             }
         }
-        s_kth.pend_cnt = 0U;
+        g_kth5502.pend_cnt = 0U;
         *raw_out = ang;
         return 1U;
     }
 
     /* CRC 不可用: 与上一有效帧比较, 跳变过大视为坏帧;
      * 连续 3 帧相互一致 (说明不是孤立坏点) 才接受新位置 */
-    if (s_kth.jump_inited == 0U)
+    if (g_kth5502.jump_inited == 0U)
     {
-        s_kth.jump_inited = 1U; /* 第一帧没有参考, 直接采信 */
+        g_kth5502.jump_inited = 1U; /* 第一帧没有参考, 直接采信 */
         *raw_out = ang;
         return 1U;
     }
-    diff = (int16_t)(ang - s_kth.raw);
+    diff = (int16_t)(ang - g_kth5502.raw);
     if ((diff <= KTH5502_JUMP_THR) && (diff >= -KTH5502_JUMP_THR))
     {
-        s_kth.pend_cnt = 0U;
+        g_kth5502.pend_cnt = 0U;
         *raw_out = ang;
         return 1U;
     }
-    diff = (int16_t)(ang - s_kth.pend_raw);
+    diff = (int16_t)(ang - g_kth5502.pend_raw);
     if ((diff > -1024) && (diff < 1024))
     {
-        s_kth.pend_cnt++;
+        g_kth5502.pend_cnt++;
     }
     else
     {
-        s_kth.pend_cnt = 0U;
+        g_kth5502.pend_cnt = 0U;
     }
-    s_kth.pend_raw = ang;
-    if (s_kth.pend_cnt >= 3U)
+    g_kth5502.pend_raw = ang;
+    if (g_kth5502.pend_cnt >= 3U)
     {
-        s_kth.pend_cnt = 0U;
+        g_kth5502.pend_cnt = 0U;
         *raw_out = ang;
         return 1U;
     }
     return 0U;
 }
 
-/* 发送读角度帧 (0x44), 返回 1 表示总线传输完成 */
+/* 发送读角度帧 (0x44), 芯片回 [Status, Angle hi, Angle lo, CRC]; 返回 0 = 总线超时, rx 无效 */
 static uint8_t kth_read_angle_frame(uint8_t rx[4])
 {
-    uint8_t tx = (uint8_t)(KTH5502_CMD_READ_MEAS | KTH5502_X_ANGLE);
+    const uint8_t tx = (uint8_t)(KTH5502_CMD_READ_MEAS | KTH5502_X_ANGLE);
 
     return kth5502_bus_xfer(&tx, 1U, rx, 4U);
 }
@@ -231,14 +206,17 @@ static void kth_config_chip(void)
     /* 读 DIG_FLT: 0x50, ADDR<<2 -> Status, REG[15:8], REG[7:0] */
     tx[0] = KTH5502_CMD_READ_REG;
     tx[1] = (uint8_t)(KTH5502_REG_DIG_FLT << 2);
-    if (kth5502_bus_xfer(tx, 2U, rx, 3U) != 0U)
+    rx[0] = 0xFFU;
+    rx[1] = 0xFFU;
+    rx[2] = 0xFFU;
+    (void)kth5502_bus_xfer(tx, 2U, rx, 3U);
+    g_kth5502.status = rx[0];
+    g_kth5502.status_readreg = rx[0];
+    if ((rx[0] & KTH5502_ST_FAIL) == 0U)
     {
-        s_kth.status = rx[0];
-        if ((rx[0] & KTH5502_ST_FAIL) == 0U)
-        {
-            reg = (uint16_t)(((uint16_t)rx[1] << 8) | rx[2]);
-            read_ok = 1U;
-        }
+        reg = (uint16_t)(((uint16_t)rx[1] << 8) | rx[2]);
+        g_kth5502.dig_flt_reg = reg;
+        read_ok = 1U;
     }
 
 #if (KTH5502_CFG_DIG_FLT != 0U)
@@ -248,7 +226,8 @@ static void kth_config_chip(void)
     {
         if (KTH5502_DIG_FILT_CTRL <= 7U)
         {
-            reg = (uint16_t)((reg & 0xE400U) | ((uint16_t)(KTH5502_DIG_FILT_CTRL & 0x7U) << 10));
+            /* 保留 [15:13], digCtrl[12:10] = 配置值, CM_measTime[9:0] = 0 (连续测量) */
+            reg = (uint16_t)((reg & 0xE000U) | ((uint16_t)(KTH5502_DIG_FILT_CTRL & 0x7U) << 10));
         }
         else
         {
@@ -258,27 +237,27 @@ static void kth_config_chip(void)
         tx[1] = (uint8_t)(reg >> 8);
         tx[2] = (uint8_t)reg;
         tx[3] = (uint8_t)(KTH5502_REG_DIG_FLT << 2);
-        if (kth5502_bus_xfer(tx, 4U, 0, 0U) != 0U)
-        {
-            s_kth.flags |= KTH5502_F_DIGFLT_WR;
-        }
+        rx[0] = 0xFFU;
+        (void)kth5502_bus_xfer(tx, 4U, rx, 1U);
+        g_kth5502.status_write_reg = rx[0];
+        g_kth5502.flags |= KTH5502_F_DIGFLT_WR;
     }
 #endif
 
     /* 进入 CM 连续测量模式: 0x16 -> Status */
     tx[0] = KTH5502_CMD_CONT_MEAS;
-    if (kth5502_bus_xfer(tx, 1U, rx, 1U) != 0U)
+    rx[0] = 0xFFU;
+    (void)kth5502_bus_xfer(tx, 1U, rx, 1U);
+    g_kth5502.status = rx[0];
+    g_kth5502.status_config = rx[0];
+    if (((rx[0] & KTH5502_ST_FAIL) == 0U) && ((rx[0] & KTH5502_ST_CM) != 0U))
     {
-        s_kth.status = rx[0];
-        if (((rx[0] & KTH5502_ST_FAIL) == 0U) && ((rx[0] & KTH5502_ST_CM) != 0U))
-        {
-            s_kth.flags |= KTH5502_F_CM;
-        }
+        g_kth5502.flags |= KTH5502_F_CM;
     }
 
     if (read_ok == 0U)
     {
-        s_kth.flags |= KTH5502_F_NO_RESP;
+        g_kth5502.flags |= KTH5502_F_NO_RESP;
     }
 }
 
@@ -292,28 +271,28 @@ static void kth_crc_variant_decide(void)
 
     for (v = 1U; v < KTH5502_CRC_VARIANT_NUM; v++)
     {
-        if (s_kth.det_vote[v] > s_kth.det_vote[best])
+        if (g_kth5502.det_vote[v] > g_kth5502.det_vote[best])
         {
             best = v;
         }
     }
-    if ((s_kth.det_valid >= (uint8_t)(KTH5502_CRC_DETECT_FRAMES / 2U)) &&
-        (s_kth.det_vote[best] >= (uint8_t)(s_kth.det_valid / 2U)))
+    if ((g_kth5502.det_valid >= (uint8_t)(KTH5502_CRC_DETECT_FRAMES / 2U)) &&
+        (g_kth5502.det_vote[best] >= (uint8_t)(g_kth5502.det_valid / 2U)))
     {
-        s_kth.crc_variant = (int8_t)best;
-        s_kth.flags |= KTH5502_F_CRC;
+        g_kth5502.crc_variant = (int8_t)best;
+        g_kth5502.flags |= KTH5502_F_CRC;
         for (v = 0U; v < KTH5502_CRC_VARIANT_NUM; v++)
         {
-            if (s_kth.det_vote[v] == s_kth.det_vote[best])
+            if (g_kth5502.det_vote[v] == g_kth5502.det_vote[best])
             {
-                s_kth.crc_tie_mask = (uint8_t)(s_kth.crc_tie_mask | (uint8_t)(1U << v));
+                g_kth5502.crc_tie_mask = (uint8_t)(g_kth5502.crc_tie_mask | (uint8_t)(1U << v));
             }
         }
     }
     else
     {
-        s_kth.crc_variant = KTH5502_CRC_NONE;
-        s_kth.flags |= KTH5502_F_CRC_UNKNOWN;
+        g_kth5502.crc_variant = KTH5502_CRC_NONE;
+        g_kth5502.flags |= KTH5502_F_CRC_UNKNOWN;
     }
 }
 
@@ -325,27 +304,15 @@ void kth5502_init(void)
 {
     uint8_t i;
 
-    s_kth.raw = 0U;
-    s_kth.valid = 0U;
-    s_kth.status = 0U;
-    s_kth.consec_err = 0U;
-    s_kth.total_err = 0U;
-    s_kth.total_ok = 0U;
-    s_kth.flags = 0U;
-    s_kth.crc_variant = KTH5502_CRC_NONE;
-    s_kth.state = (uint8_t)KTH_ST_WAIT_POWER;
-    s_kth.powerup_ms = 0U;
-    s_kth.det_frames = 0U;
-    s_kth.det_valid = 0U;
-    s_kth.pend_raw = 0U;
-    s_kth.pend_cnt = 0U;
-    s_kth.jump_inited = 0U;
-    s_kth.crc_tie_mask = 0U;
+    memset((void *)&g_kth5502, 0, sizeof(g_kth5502));
+    g_kth5502.crc_variant = KTH5502_CRC_NONE;
+    g_kth5502.state = (uint8_t)KTH_ST_WAIT_POWER;
     for (i = 0U; i < KTH5502_CRC_VARIANT_NUM; i++)
     {
-        s_kth.det_vote[i] = 0U;
+        g_kth5502.det_vote[i] = 0U;
     }
     kth_crc_tab_init();
+    kth5502_bus_init();
 }
 
 void kth5502_poll_1ms(void)
@@ -353,43 +320,64 @@ void kth5502_poll_1ms(void)
     uint8_t rx[4];
     uint8_t v;
 
-    switch (s_kth.state)
+    switch (g_kth5502.state)
     {
     case (uint8_t)KTH_ST_WAIT_POWER:
-        s_kth.powerup_ms++;
-        if (s_kth.powerup_ms >= KTH5502_POWER_UP_MS)
+        g_kth5502.powerup_ms++;
+        if (g_kth5502.powerup_ms >= KTH5502_POWER_UP_MS)
         {
-            s_kth.state = (uint8_t)KTH_ST_CONFIG;
+            g_kth5502.powerup_ms = 0U;
+            g_kth5502.state = (uint8_t)KTH_ST_EXIT;
+        }
+        break;
+
+    case (uint8_t)KTH_ST_EXIT:
+        /* 芯片处于 CM 测量模式时只接受读测量帧, 不接受读写寄存器 (手册 9.3)。MCU 复位 (看门狗 / 调试器)
+         * 不会复位芯片, 上一次运行留下的测量模式要先退出: 0x80 -> Status, 然后等一个测量周期
+         * | leave a measurement mode left over from a previous run, wait one measurement period */
+        if (g_kth5502.powerup_ms == 0U)
+        {
+            const uint8_t tx_exit = KTH5502_CMD_EXIT_MEAS;
+            uint8_t rx_exit = 0xFFU;
+
+            (void)kth5502_bus_xfer(&tx_exit, 1U, &rx_exit, 1U);
+            g_kth5502.status = rx_exit;
+        }
+        g_kth5502.powerup_ms++;
+        if (g_kth5502.powerup_ms >= KTH5502_EXIT_WAIT_MS)
+        {
+            g_kth5502.powerup_ms = 0U;
+            g_kth5502.state = (uint8_t)KTH_ST_CONFIG;
         }
         break;
 
     case (uint8_t)KTH_ST_CONFIG:
         kth_config_chip();
-        s_kth.det_frames = 0U;
-        s_kth.det_valid = 0U;
+        g_kth5502.det_frames = 0U;
+        g_kth5502.det_valid = 0U;
         for (v = 0U; v < KTH5502_CRC_VARIANT_NUM; v++)
         {
-            s_kth.det_vote[v] = 0U;
+            g_kth5502.det_vote[v] = 0U;
         }
-        s_kth.state = (uint8_t)KTH_ST_CRC_DETECT;
+        g_kth5502.state = (uint8_t)KTH_ST_CRC_DETECT;
         break;
 
     case (uint8_t)KTH_ST_CRC_DETECT:
         if ((kth_read_angle_frame(rx) != 0U) && ((rx[0] & KTH5502_ST_FAIL) == 0U))
         {
-            s_kth.status = rx[0];
-            s_kth.det_valid++;
+            g_kth5502.status = rx[0];
+            g_kth5502.det_valid++;
             for (v = 0U; v < KTH5502_CRC_VARIANT_NUM; v++)
             {
-                s_kth.det_vote[v] = (uint8_t)(s_kth.det_vote[v] + kth_crc_match(v, rx));
+                g_kth5502.det_vote[v] = (uint8_t)(g_kth5502.det_vote[v] + kth_crc_match(v, rx));
             }
         }
-        s_kth.det_frames++;
-        if (s_kth.det_frames >= KTH5502_CRC_DETECT_FRAMES)
+        g_kth5502.det_frames++;
+        if (g_kth5502.det_frames >= KTH5502_CRC_DETECT_FRAMES)
         {
             kth_crc_variant_decide();
-            s_kth.state = (uint8_t)KTH_ST_RUN;
-            s_kth.flags |= KTH5502_F_READY;
+            g_kth5502.state = (uint8_t)KTH_ST_RUN; /* 此后总线只由快环使用 | from now on the ISR owns the bus */
+            g_kth5502.flags |= KTH5502_F_READY;
         }
         break;
 
@@ -400,78 +388,76 @@ void kth5502_poll_1ms(void)
 
 uint8_t kth5502_sample(void)
 {
-    uint8_t rx[4];
+    uint8_t rx[4] = {0xFFU, 0xFFU, 0xFFU, 0xFFU};
     uint16_t raw = 0U;
+    uint8_t roll;
 
-    if (s_kth.state != (uint8_t)KTH_ST_RUN)
+    if (g_kth5502.state != (uint8_t)KTH_ST_RUN)
     {
         return 0U; /* 未就绪: 总线由主循环初始化流程占用 */
     }
+    g_kth5502.frame_count++;
+
     if (kth_read_angle_frame(rx) == 0U)
     {
-        return 0U;
+        /* 总线超时: 按坏帧处理 | Bus timeout counts as a bad frame */
+        g_kth5502.valid = 0U;
+        if (g_kth5502.consec_err < 0xFFFFU)
+        {
+            g_kth5502.consec_err++;
+        }
+        g_kth5502.total_err++;
+        if (g_kth5502.consec_err >= KTH5502_FAULT_CONSEC_ERR)
+        {
+            g_kth5502.fault = 1U;
+        }
+        return 1U;
     }
-    s_kth.status = rx[0];
+
+    /* 芯片每完成一组测量 Roll_cnt 加 1: 统计刷新次数, 用来判断角度更新率
+     * | Count Status.Roll_cnt changes to measure the chip's update rate */
+    roll = (uint8_t)(rx[0] & KTH5502_ST_ROLL_MASK);
+    if (roll != g_kth5502.roll_prev)
+    {
+        g_kth5502.roll_changes++;
+        g_kth5502.roll_prev = roll;
+    }
+
+    g_kth5502.status = rx[0];
+    g_kth5502.last_rx[0] = rx[0];
+    g_kth5502.last_rx[1] = rx[1];
+    g_kth5502.last_rx[2] = rx[2];
+    g_kth5502.last_rx[3] = rx[3];
     if (kth_check_angle_frame(rx, &raw) != 0U)
     {
-        s_kth.raw = raw;
-        s_kth.valid = 1U;
-        s_kth.consec_err = 0U;
-        s_kth.total_ok++;
+        g_kth5502.raw = raw;
+        g_kth5502.valid = 1U;
+        g_kth5502.consec_err = 0U;
+        g_kth5502.total_ok++;
+        g_kth5502.fault = 0U;
     }
     else
     {
-        s_kth.valid = 0U;
-        if (s_kth.consec_err < 0xFFFFU)
+        g_kth5502.valid = 0U;
+        if (g_kth5502.consec_err < 0xFFFFU)
         {
-            s_kth.consec_err++;
+            g_kth5502.consec_err++;
         }
-        s_kth.total_err++;
+        g_kth5502.total_err++;
+        if (g_kth5502.consec_err >= KTH5502_FAULT_CONSEC_ERR)
+        {
+            g_kth5502.fault = 1U;
+        }
     }
     return 1U;
 }
 
 uint8_t kth5502_is_ready(void)
 {
-    return ((s_kth.flags & KTH5502_F_READY) != 0U) ? 1U : 0U;
+    return ((g_kth5502.flags & KTH5502_F_READY) != 0U) ? 1U : 0U;
 }
 
-uint16_t kth5502_get_raw(void)
+uint8_t kth5502_is_fault(void)
 {
-    return s_kth.raw;
-}
-
-uint8_t kth5502_is_valid(void)
-{
-    return s_kth.valid;
-}
-
-uint8_t kth5502_get_status(void)
-{
-    return s_kth.status;
-}
-
-uint16_t kth5502_get_consec_err(void)
-{
-    return s_kth.consec_err;
-}
-
-uint32_t kth5502_get_total_err(void)
-{
-    return s_kth.total_err;
-}
-
-uint32_t kth5502_get_total_ok(void)
-{
-    return s_kth.total_ok;
-}
-
-uint8_t kth5502_get_flags(void)
-{
-    return s_kth.flags;
-}
-
-int8_t kth5502_get_crc_variant(void)
-{
-    return s_kth.crc_variant;
+    return g_kth5502.fault;
 }

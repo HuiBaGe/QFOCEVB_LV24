@@ -15,9 +15,9 @@
 
 ## 特点
 
-- **硬件与固件都在本仓库** —— 原理图、PCB 图、嘉立创EDA专业版工程文件、BOM、产品规格书以及无感 FOC 固件源码全部在本仓库中。
-- **附带无感 FOC 固件** —— 滑模观测器 + PLL，I/F 启动，板载电位计调速（提供 Keil MDK 与 GCC 工程）。搭配 KTH5502 磁编码器（16bit，SPI / I²C）的有感 FOC 正在开发中。
-- **为自学 FOC 而准备** —— 配套的 3505 电机在烧录固件后即可运行；底层的电流采集、电流重构和 PWM 发波已经调试好，你可以把精力集中在算法上。详见[适用人群与支持范围](#适用人群与支持范围)。
+- **硬件与固件都在本仓库** —— 原理图、PCB 图、嘉立创EDA专业版工程文件、BOM、产品规格书以及有感 FOC 固件源码全部在本仓库中。
+- **附带无感与有感 FOC 固件** —— 本分支是有感 FOC 固件：KTH5502 磁编码器（16bit，SPI）接 PA15 / PB3 / PB4，带编码器校准、速度与位置控制。无感固件（滑模观测器 + PLL，I/F 启动，标签 `V0.1`）在 `main` 分支。两者都提供 Keil MDK 与 GCC 工程。
+- **为自学 FOC 而准备** —— 底层的电流采集、电流重构和 PWM 发波已经调试好，换电机时固件自己做编码器校准，你可以把精力集中在算法上。详见[适用人群与支持范围](#适用人群与支持范围)。
 - **完整的信号链** —— 三路 2 mΩ 低边采样电阻 + 14.24 倍差分放大（IA、IB、IBUS），母线电压与三相相电压采样，NTC 板温检测，板载调速电位计。
 - **带保护的功率级** —— 低边 MOSFET 防反接（无二极管压降），电位计设定阈值的硬件过流比较器，每颗 MOSFET 并联 RC 吸收电路。
 - **调试方便** —— 4 线 SWD 调试口，UART 以 JustFloat 格式输出波形（4 通道，4 Mbps），可接 VOFA+ 等上位机，6 路 PWM 排针可接逻辑分析仪，IA / IB / IBUS 测试点。
@@ -29,7 +29,7 @@
 | --- | --- |
 | 输入电压 | 7 – 24 V（覆盖 2S – 5S 锂电池及 12 V 供电系统） |
 | 最大输出电流 | 5 A（请保证充分散热） |
-| 适配电机 | 三相 PMSM / BLDC，典型适配 42 系列（NEMA 17 尺寸）24 V / 30 W 电机；建议配套使用 3505 电机，固件默认参数与它匹配 |
+| 适配电机 | 三相 PMSM / BLDC，典型适配 42 系列（NEMA 17 尺寸）24 V / 30 W 电机；本固件的默认参数与一颗 4 对极电机（1 Ω、1.5 mH）匹配；换其它电机时编码器校准由固件自己完成，电机参数填在 `foc_config.h` 里 |
 | 主控 | GD32F303CCT6 —— Cortex®-M4，主频 120 MHz，256KB Flash / 48KB RAM，LQFP-48 |
 | 栅极驱动器 | EG2124A 三相半桥驱动，12 V 供电，高边自举 |
 | 功率级 | 6 × NC008NDG NMOS（30V / 6.4mΩ）+ 1 × NC008NDG 防反接 |
@@ -38,8 +38,8 @@
 | 电压采样 | 母线电压 + 三相相电压，200kΩ : 10kΩ 分压（分压比 ≈ 21 : 1） |
 | 保护 | 低边防反接；硬件过流比较器（LM393），电位计设定阈值；NTC 板温监测 |
 | PWM | TIMER0 互补 PWM，硬件死区（固件为 20kHz） |
-| 位置反馈 | 无感（观测器），或通过排针外接 KTH5502 磁编码器（16bit，SPI / I²C） |
-| 固件 | 无感 FOC：SMO + PLL 观测器，I/F 启动，电位计调速，多重保护；Keil MDK 与 GCC 工程位于 `firmware/` |
+| 位置反馈 | 通过排针外接 KTH5502 磁编码器（16bit，三线 SPI），接 PA15 / PB3 / PB4 |
+| 固件 | 有感 FOC（本分支）：编码器校准、速度与位置控制，电位计调速，多重保护；无感 FOC 在 `main` 分支；Keil MDK 与 GCC 工程位于 `firmware/` |
 | 调试 | 4 线 SWD 调试口（JLINK 等）；UART（3.3V TTL）以 JustFloat 格式输出波形（4 通道，4Mbps） |
 | 扩展 | 2×10P 2.54mm 排针，全部空闲 GPIO 引出（UART / SPI / I²C / CAN），3.3V 对外供电 ≤ 30mA |
 | 板载人机交互 | 调速电位计、过流阈值微调电位计、电源 LED、用户 LED |
@@ -98,23 +98,28 @@ flowchart LR
 
 1. **供电** —— 将 7 – 24 V 电源接到 `+`（VBAT）和 `−` 焊盘。电源反接不会损坏板子；但超过 24V 不在保护范围内。
 2. **电机** —— 三相线接到 `MA`、`MB`、`MC` 焊盘。
-3. **过流阈值** —— 用微调电位计 `VR1` 设定（公式见硬件说明文档）。
-4. **调试** —— 将 SWD 调试器接到排针 `U6`（1 GND、2 SWDIO、3 SWCLK、4 3.3V），烧录固件（见下文[固件](#固件)）。
-5. **调参** —— 要观测实时波形，将 3.3V USB-TTL 模块接到 `PB6`（TX，H2 第 7 脚）和 `PB7`（RX，H2 第 5 脚），在支持 JustFloat 的上位机（如 VOFA+）中打开串口（波特率 4000000）。转速由板载电位计 `R7` 设定。
+3. **编码器** —— KTH5502 接 GPIO 排针 `H2`：NSS → 第 15 脚（PA15），SCK → 第 13 脚（PB3），DATA → 第 11 脚（PB4），另接 3.3V 和 GND。
+4. **过流阈值** —— 用微调电位计 `VR1` 设定（公式见硬件说明文档）。
+5. **调试** —— 将 SWD 调试器（只能用 SWD —— JTAG 的引脚被编码器占用）接到排针 `U6`（1 GND、2 SWDIO、3 SWCLK、4 3.3V），烧录固件（见下文[固件](#固件)）。
+6. **调参** —— 要观测实时波形，将 3.3V USB-TTL 模块接到 `PB6`（TX，H2 第 7 脚）和 `PB7`（RX，H2 第 5 脚），在支持 JustFloat 的上位机（如 VOFA+）中打开串口（波特率 4000000）。转速由板载电位计 `R7` 设定。
 
 详细步骤见 **[docs/zh/getting-started.md](docs/zh/getting-started.md)**。
 
 ## 固件
 
-[`firmware/`](firmware/) 是本板的 **GD32F303 无感 FOC 固件**（已发布标签 `V0.1`）。它用滑模观测器（SMO）+ 归一化 PLL 估算转子位置，无需编码器：电机以 I/F 开环方式起动，通过双 DQ 轴投影切换切入闭环运行。转速由板载电位计设定，并通过 UART 输出 4 通道波形。固件用作者的一颗 **3505** 无刷电机调试，默认参数与这颗电机匹配。
+[`firmware/`](firmware/) 是本板的 **GD32F303 有感 FOC 固件**（本分支 `main-sensored-foc`）。转子位置来自 SPI0 上的 KTH5502 磁编码器（`PA15` / `PB3` / `PB4`），电机从静止直接进入闭环，不需要定位和开环起动。固件带编码器校准、速度与位置控制，并通过 UART 输出 4 通道波形。默认参数在一颗 4 对极的 PMSM（Rs 约 1Ω、L 约 1.5mH）上实测得到。
+
+无感 FOC 固件（标签 `V0.1`：滑模观测器 + I/F 起动）在 `main` 分支上。
 
 ### 固件功能
 
-- **算法** —— 转子定位 → I/F 强拖 → 双 DQ 轴投影切换 → 闭环运行，停机时按斜率减速到静止。PWM 为 20kHz 中心对齐、死区 300ns；电流环与观测器每个 PWM 周期运行一次，速度环与状态机每 1ms 运行一次。
-- **控制** —— d 轴 / q 轴电流 PI（增益由电机模型计算），速度 PI 以及加减速斜率。电位计 `R7` 设定目标转速：0.5 – 2.5V 线性对应转速范围，低于 0.4V 停机。
-- **保护** —— 软件过流、母线过压、母线欠压、过温（逆变器 NTC 与 MCU 内部温度传感器）保护；硬件比较器经 `TIMER0` 刹车输入（PB12）起作用；主循环卡死时由独立看门狗复位 MCU。故障会锁存，并以故障码形式给出。
-- **波形输出** —— `USART0`（PB6 TX、PB7 RX）以 4000000 波特率按 JustFloat 帧输出 4 个通道 —— `ia`、`ib`、`ic`、`observer.theta` —— 可用 VOFA+ 等上位机查看。
-- **诊断** —— 运行状态（`g_motor_ctrl`、`g_speed_pot`、`g_adc_meas`）保存在 `volatile` 变量中，可用调试器 Watch 或 J-Scope 观察。
+- **算法** —— 每个 PWM 周期（20kHz 中心对齐、死区 300ns）读一帧编码器，与 ADC 并行；二阶 PLL 得到转速和多圈位置。电流环每个 PWM 周期运行，速度环、位置环和状态机每 1ms 运行。
+- **编码器校准** —— 用小电流拖动转子转一圈，固件自己测出电角度零位、计数方向和极对数（约 6 秒）。结果留在 RAM 里并立即生效；填到 `foc_config.h` 里可以保留。
+- **控制** —— dq 电流 PI（增益由电机模型计算），带斜坡的速度 PI，以及带梯形轨迹的位置环（多圈位置，单位是圈）。
+- **指令** —— 板载电位计 `R7`（0.5 – 2.5V 线性对应转速范围，低于 0.4V 停机）、C 接口，或者请求信箱 —— 调试器不改固件就能写。
+- **保护** —— 软件过流、母线过压、母线欠压、编码器失效、位置跟随误差、过温（逆变器 NTC 与 MCU 内部温度传感器）保护；硬件比较器经 `TIMER0` 刹车输入（PB12）起作用；主循环卡死时由独立看门狗复位 MCU。故障会锁存，并以故障码形式给出。
+- **波形输出** —— `USART0`（PB6 TX、PB7 RX）以 4000000 波特率按 JustFloat 帧输出 4 个通道 —— `ia`、`ib`、`ic`、`theta_e_rad` —— 可用 VOFA+ 等上位机查看。
+- **诊断** —— 运行状态（`g_motor_ctrl`、`g_kth5502`、`g_speed_pot`、`g_adc_meas`）保存在 `volatile` 变量中，可用调试器 Watch 或 J-Scope 观察。
 
 ### 软件结构
 
@@ -122,46 +127,39 @@ flowchart LR
 firmware/
 ├── Template/
 │   ├── main.c、gd32f30x_it.c、systick.c   ← 应用入口、中断处理、时基
-│   ├── app/                 ← 应用层：app、app_dev（UART DMA 队列、波形帧、刹车处理）、speed_pot、systime
-│   ├── foc/                 ← 控制层：motor_ctrl（状态机、双闭环）、foc_smo（SMO + PLL）、foc_if（I/F 起动）、
-│   │                           foc_pi、foc_svpwm、foc_transform、foc_math，以及 foc_config.h（全部电机与算法参数）
-│   ├── src/board/           ← 板级层：ZF_EVB_L24V1（引脚、PWM、ADC、UART）、adcMeas、NTC 表
-│   ├── src/encoder/         ← KTH5502 编码器驱动 —— 有感 FOC 开发中，尚未加入编译
+│   ├── app/                 ← 应用层：app、app_dev（UART DMA 队列、波形帧、刹车处理）、app_request（请求信箱）、
+│   │                           speed_pot、systime
+│   ├── foc/                 ← 控制层：motor_ctrl（状态机、三环）、foc_enc（编码器跟踪）、foc_enc_calib（编码器校准）、
+│   │                           foc_pi、foc_svpwm、foc_transform、foc_math，以及 foc_config.h（全部参数）
+│   ├── src/board/           ← 板级层：ZF_EVB_L24V1（引脚、PWM、ADC、UART、编码器 SPI0）、adcMeas、NTC 表
+│   ├── src/encoder/         ← KTH5502 驱动（SPI0 三线：PA15 / PB3 / PB4）
 │   ├── Keil5_project/       ← Keil MDK 工程（ARM Compiler 6）与 J-Link 工具脚本
 │   └── GCC_project/         ← Makefile、链接脚本、启动文件、build.bat / download.bat
 └── Firmware/                ← 驱动层：GD32F30x 标准外设库与 CMSIS
 ```
 
-### 参考电机
+### 调试电机与实测结果
 
-固件 V0.1 用作者的 **3505** 无刷电机调试，`foc_config.h` 中的默认参数与这颗电机匹配：
-
-<p align="center">
-  <img src="https://cdn.jsdelivr.net/gh/HuiBaGe/QFOCEVB_LV24@main/docs/images/motor-3505.png" alt="3505 电机" width="220">
-</p>
+有感固件在一颗 **4 对极的 PMSM** 上调试，`foc_config.h` 中的默认参数与这颗电机匹配：
 
 | 参数 | `foc_config.h` 默认值 |
 | --- | --- |
-| 极对数 `MOTOR_POLE_PAIRS` | 9 |
-| 相电阻 `MOTOR_RESISTANCE_OHM` | 0.083 Ω |
-| 电感 `MOTOR_INDUCTANCE_D_H` / `MOTOR_INDUCTANCE_Q_H` | 30 µH / 33 µH |
-| 磁链 `MOTOR_FLUX_LINKAGE_WB` | 9.14 × 10⁻⁴ Wb |
+| 极对数 `MOTOR_POLE_PAIRS` | 4（编码器校准实测） |
+| 相电阻 `MOTOR_RESISTANCE_OHM` | 1.0 Ω |
+| 电感 `MOTOR_INDUCTANCE_D_H` / `MOTOR_INDUCTANCE_Q_H` | 1.46 mH / 1.44 mH |
+| 磁链 `MOTOR_FLUX_LINKAGE_WB` | 6.5 × 10⁻³ Wb |
+| 转动惯量 `MOTOR_ROTOR_INERTIA_KG_M2` | 0 —— 由用户填写（只有加速度前馈用到它） |
 
-**建议配套购买同款 3505 电机。** 烧录本仓库的固件后不用修改任何参数，转动电位计，配套电机就能运行 —— 可以直接从它的电流和观测器波形开始学习。
+在本板上对这颗电机的实测（母线 12V，2026-12-15）：
 
-换用其它电机时，需要按[固件指南](docs/zh/firmware.md#6-新电机调试五步法)修改这些参数并重新整定。
+| 项目 | 结果 |
+| --- | --- |
+| 编码器校准 | 4 对极，方向 +1，零位 3.71 rad（两次校准：3.689 / 3.725 rad） |
+| 调速 | ±600rpm 和 1000rpm：稳态误差小于 3rpm，d 轴电流平均值小于 0.005A |
+| 定位 | 5 圈约 0.7 秒，残差小于 1°（机械角） |
+| 编码器链路 | 20kHz 读帧，最终测试 19 万帧 0 坏帧 |
 
-### 实测波形
-
-用 VOFA+ 通过 UART 波形流采集（JustFloat，波特率 4000000）。通道：`I0 = ia`、`I1 = ib`、`I2 = ic`、`I3 = observer.theta`。
-
-三相电流 —— 转子定位、I/F 强拖、投影切换，然后闭环运行：
-
-![三相电流：定位、I/F 强拖、投影切换与闭环运行](https://cdn.jsdelivr.net/gh/HuiBaGe/QFOCEVB_LV24@main/docs/images/waveform_phase_currents.png)
-
-SMO 估算的电角度（`observer.theta`，0 ~ 2π 的锯齿波）：
-
-![SMO 估算的电角度](https://cdn.jsdelivr.net/gh/HuiBaGe/QFOCEVB_LV24@main/docs/images/waveform_smo_theta.png)
+**换其它电机**的做法相同：接好编码器，用调试器通过请求信箱做编码器校准，把极对数、编码器方向与零位、Rs、Ld、Lq 填到 `foc_config.h`，再整定环路 —— 见[固件指南](docs/zh/firmware.md#5-新电机调试流程)。**3505 电机仍然是本板建议的配套电机** —— 它是 `main` 分支上无感固件的参考电机（9 对极、0.083Ω、30µH）。它还没有用本分支的有感固件上板验证过。
 
 ### 编译、烧录与配置
 
@@ -169,25 +167,26 @@ SMO 估算的电角度（`observer.theta`，0 ~ 2π 的锯齿波）：
 | --- | --- |
 | 用 Keil MDK 编译 | 打开 `firmware/Template/Keil5_project/Project.uvprojx`（目标 `GD32F303_FOC`，ARM Compiler 6，需安装 GigaDevice GD32F30x DFP），编译后用调试器下载 |
 | 用 GCC 编译 | 运行 `firmware/Template/GCC_project/build.bat`（arm-none-eabi-gcc + GNU make）；`build.bat flash` 用 J-Link 烧录 hex。说明见 [GCC_project/README.md](firmware/Template/GCC_project/README.md) |
-| 适配你的电机 | 在 `firmware/Template/foc/foc_config.h` 中填写极对数、相电阻、电感和磁链 —— 默认值对应作者的 3505 参考电机 |
+| 接编码器 | KTH5502 接 `H2`：NSS → 第 15 脚（PA15），SCK → 第 13 脚（PB3），DATA → 第 11 脚（PB4），另接 3.3V 和 GND。调试器只能用 SWD —— JTAG 的引脚被编码器占用了 |
+| 适配你的电机 | 做编码器校准，然后把极对数、编码器方向与零位、Rs、Ld、Lq 填到 `firmware/Template/foc/foc_config.h` |
+| 用调试器控制 | 写 `g_app_request`（`op`、`arg0`）：调速、定位、校准 —— 见[固件指南](docs/zh/firmware.md#6-请求信箱用调试器控制电机) |
 | 调速电位计 | 低于 0.4V：停机并清除锁存故障；达到 0.5V：启动；0.5 – 2.5V 线性对应转速范围 |
 
-两个工程均按 `GD32F303RC` 配置（256KB Flash / 48KB RAM，与板上 GD32F303CCT6 的存储容量相同）。代码注释部分为中英双语、部分仅中文；GCC 说明文档为中文。
+两个工程均按 `GD32F303RC` 配置（256KB Flash / 48KB RAM，与板上 GD32F303CCT6 的存储容量相同）。代码注释部分为中英双语、部分仅中文；GCC 说明为中文。
 
 ### 故障码
 
-`g_motor_ctrl.fault` 是一个位图。故障锁存时用户 LED 以 5Hz 快闪；把电位计拧到 0.4V 以下即可清除。
+`g_motor_ctrl.fault` 是一个位图。故障锁存时用户 LED 以 5Hz 快闪；把电位计拧到 0.4V 以下（或请求信箱 `op = 1`）即可清除。电机不起动又没有故障时，`g_motor_ctrl.start_refused` 给出原因（1 = 编码器未校准，2 = 编码器没有有效读数）。
 
 | 故障码 | 含义 | 常见处置 |
 | --- | --- | --- |
-| `0x01` | 过流 / 硬件刹车 | 查相序、降低电流环带宽或启动电流、核对 `PROTECT_OVERCURRENT_TRIP_A` 与板上 VR1 刹车电位器 |
+| `0x01` | 过流 / 硬件刹车 | 查相序、降低电流环带宽、核对 `PROTECT_OVERCURRENT_TRIP_A` 与板上 VR1 刹车电位器 |
 | `0x02` / `0x04` | 过压 / 欠压 | 查母线供电或放宽减速度（减速反灌抬升母线） |
-| `0x08` | 开环失步 / 堵转 | 加大 `IF_START_CURRENT_A` 或降低 `IF_OPENLOOP_ACCELERATION_RPM_PER_S` |
-| `0x10` | 起动未收敛 | 核对 `Rs / L / psi_f` 与电流相序，提高切换转速或微调 SMO / PLL |
-| `0x20` | 闭环失步 | 降加减速斜率、调速度环 PI、检查带载限流 `SPEED_LOOP_OUTPUT_LIMIT_A` |
+| `0x08` | 编码器失效 | 查编码器接线和 3.3V 供电；看 `g_kth5502.flags` |
+| `0x10` | 位置跟随误差过大 | 降低位置轨迹的速度或加速度，检查 `SPEED_LOOP_OUTPUT_LIMIT_A` |
 | `0x40` | 过温 | 查散热及 `g_adc_meas.inverter_temperature_decic` / `mcu_temperature_c` |
 
-新电机调试（填写电机参数、静态自检、核对相序、强拖与切换、闭环整定）的分步说明见 **[docs/zh/firmware.md](docs/zh/firmware.md)**。
+编码器校准、新电机调试和请求信箱的分步说明见 **[docs/zh/firmware.md](docs/zh/firmware.md)**。
 
 ## 仓库结构
 
@@ -230,8 +229,8 @@ SMO 估算的电角度（`observer.theta`，0 ~ 2π 的锯齿波）：
 | | |
 | --- | --- |
 | 硬件 V1.0 | 已发布 —— 见本仓库 |
-| 无感 FOC 固件 | 已发布 —— 源码在 `firmware/`，标签 `V0.1` |
-| 有感 FOC 固件（KTH5502） | 开发中（已包含编码器驱动源码，尚未加入工程编译） |
+| 无感 FOC 固件 | 已发布 —— `main` 分支，标签 `V0.1` |
+| 有感 FOC 固件（KTH5502） | 在本分支（`main-sensored-foc`）：编码器校准、速度与位置控制 —— 控制环路已在板上用一颗 4 对极电机验证 |
 | FOTA 上位机 | 尚未发布；已发布的固件以 JustFloat 格式输出波形，任何支持该格式的上位机都可以显示 |
 
 ## 适用人群与支持范围

@@ -11,7 +11,7 @@ Keil 工程 `../Keil5_project/Project.uvprojx`（target：`GD32F303_FOC`）的 G
 | `download.bat` | 用 J-Link 烧录 `build\Project.hex`（SWD），烧完复位运行 |
 | `gd32f303rc.ld` | 链接脚本：Flash 256 KB @ 0x08000000，SRAM 48 KB @ 0x20000000，与 Keil 的 `Project.sct` 划分一致 |
 | `startup_gd32f30x_hd.S` | 启动文件。76 项中断向量表与 Keil 的 `startup_gd32f30x_hd.s` 逐项对应，顺序与 `gd32f30x.h` 的中断号一致 |
-| `syscalls.c` | newlib 的系统调用。Keil 下 `printf` 经 `fputc()` 发到 USART0；newlib 的 `printf` 走 `_write()`，这里把 `_write()` 接到同一个 `fputc()` |
+| `syscalls.c` | newlib 的系统调用。Keil 下 `printf` 经 `fputc()` 发到 USART0；newlib 的 `printf` 走 `_write()`，这里把 `_write()` 接到同一个 `fputc()`。这个文件不用 LTO 编译（见[注意事项](#注意事项)） |
 | `tools/jscope_symbols.py` | 从 ELF 读符号表和调试信息，生成 J-Scope 可看变量的清单 `build\Project.jscope.txt` |
 
 ## 环境
@@ -32,6 +32,14 @@ build.bat OPT=-O1      临时指定优化等级；LTO=0 关闭链接期优化
 ```
 
 `make`（`mingw32-make`）的用法相同：`make`、`make clean`、`make flash`、`make OPT=-O1`、`make LTO=0`、`make -j`。编译或链接选项变了会自动全量重编，不用先 clean。
+
+调速电位计可以用编译选项关掉（Git Bash 下验证过）：
+
+```
+mingw32-make C_DEFS="-DUSE_STDPERIPH_DRIVER -DGD32F30X_HD -DAPP_SPEED_POT_ENABLE=0"
+```
+
+这时电机只受接口和请求信箱控制。改回默认配置时不带 `C_DEFS` 再编译一次即可。
 
 **双击运行时窗口不会一闪而过**：双击 `build.bat` 或 `download.bat`，跑完（成功或报错）以后窗口停住，按回车（或任意键）才关闭，编译输出、J-Link 的输出和报错信息都留得住。在已经打开的 cmd 窗口里键入命令运行时不暂停。
 
@@ -84,7 +92,7 @@ Keil 工程里的发布流程（`zfoc_bin_gain.bat` 签名、`devinfo_gen.bat` �
 | CPUTYPE("Cortex-M4") FPU2 | `-mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard` | 单精度 FPU，硬浮点 ABI |
 | Define | `-DUSE_STDPERIPH_DRIVER -DGD32F30X_HD` | 相同 |
 | IncludePath | `-I…` 七个路径 | 相同 |
-| Optim = 2，oTime | `-O2`（默认） | Keil 是 `-O1`。GCC 的 `-O2` 更快也更小：电流环中断能走到的代码约 2110 条指令（`-O1` 约 2620 条）。要一样用 `make OPT=-O1` |
+| Optim = 2，oTime | `-O2`（默认） | Keil 是 `-O1`。GCC 的 `-O2` 编出来更小：有感固件 GCC 约 19KB（text + data 19496 字节），Keil 约 21KB。要一样用 `make OPT=-O1` |
 | v6Lto = 1 | `-flto` | 链接期优化 |
 | v6Lang = 3（c99） | `-std=gnu99` | 相同 |
 | wLevel = 2 | `-Wall -Wextra` | 当前 0 告警 |
@@ -97,7 +105,28 @@ Keil 工程里的发布流程（`zfoc_bin_gain.bat` 签名、`devinfo_gen.bat` �
 
 另外加了 `-ffp-contract=off`：不把乘加合并成 FMA 指令，每一步浮点都按 C 语义舍入，和算法验证时的上位机仿真一致。
 
+## 有感 FOC 固件
+
+本工程是有感 FOC 固件：转子位置来自 SPI0 上的 KTH5502 磁编码器（`PA15` / `PB3` / `PB4`），带编码器校准、速度环和位置环。接线、请求信箱和调试步骤见 [`../../docs/zh/firmware.md`](../../docs/zh/firmware.md)。
+
+电机的极对数、编码器方向与零位、相电阻 `MOTOR_RESISTANCE_OHM`、电感 `MOTOR_INDUCTANCE_D_H` / `MOTOR_INDUCTANCE_Q_H` 都是 `foc/foc_config.h` 里的编译期常量，电流环按它们整定（`Kp = L·ωc`、`Ki = R·ωc`）。换电机时先做编码器校准，再把这颗电机的参数填进去，重新编译、烧录。
+
 ## 验证情况（2026-12-08，删除顺风观测器和串口调试协议之后重新编译核对）
+
+2026-12-16（当前版本）：
+
+- 全量编译 35 个文件（34 个 C + 启动文件），0 告警，链接 0 告警。Flash 19496 字节（text + data）、RAM 4136 字节。同一份源码 Keil 编出来 0 错误 0 告警，Code + RO-data 20996 字节，RW + ZI 3632 字节。
+- 控制部分（电流环、速度环、位置环、编码器校准）与 2026-12-15 上板验证的版本源码相同，只删除了一部分与控制无关的功能代码；两版在宿主机闭环仿真里的输出逐行一致。这一版本身还没有上板运行过。
+
+下面是 2026-12-15 的上板验证记录（在板子上用一颗 4 对极、1 Ω / 1.5 mH 的电机）：
+
+- 全量编译 35 个文件（34 个 C + 启动文件），0 告警，链接 0 告警。Flash 22212 字节（text + data）、RAM 4864 字节。同一份源码 Keil 编出来 0 错误 0 告警，Code + RO-data 25624 字节，RW + ZI 4360 字节。
+- Git Bash 下 `mingw32-make` 编译，J-Link 烧录 `build\Project.hex`。上板：上电无故障；编码器 20kHz 读帧，约 20 万帧 0 坏帧；编码器校准得到 4 对极、方向 +1、零位 3.71 rad；±600rpm 和 1000rpm 调速的稳态误差小于 3rpm；定位 5 圈约 0.7 s 到位。
+- 关闭调速电位计的配置（`APP_SPEED_POT_ENABLE=0`）同样编译 0 告警，并上板跑过同一组调速、定位测试，结果与默认配置一致。
+- `Project.jscope.txt` 列出本次编译的全部 RAM 变量和结构体成员；上板测试里读变量、写请求信箱都靠它。
+- `build.bat`（cmd.exe）和 `download.bat` 这次没有重跑，沿用下面的记录。
+
+下面是 2026-12-08 那一版的核对记录：
 
 已经验证（2026-12-08，编译到临时目录，没有动 `build\`）：
 
@@ -123,3 +152,5 @@ Keil 工程里的发布流程（`zfoc_bin_gain.bat` 签名、`devinfo_gen.bat` �
 
 - `.bat` 文件只能写 ASCII。cmd.exe 会把 UTF-8 的中文注释当成命令执行。
 - `build\` 被 `.gitignore` 忽略，里面的东西不进仓库。
+- `syscalls.o` 不用 LTO 编译（Makefile 里单独给它去掉 `-flto`）。开 LTO（默认）时，只被非 LTO 的 newlib 引用的符号（`_write`、`_read`、`_close` 等）会被丢弃，固件里一旦用了 `printf` 这类库函数，链接就报 `undefined reference to "_write"`。固件不用 `printf` 时这条规则不改变镜像（2026-12-15 核对：加这条规则前后 `Project.bin` 的校验和相同）。
+- `build.bat clean` 清理的始终是默认的 `build\`：它的 `clean` 那一步不带后面的参数，所以 `build.bat clean BUILD_DIR=xxx` 会删掉默认目录，再用 `BUILD_DIR=xxx` 重建。

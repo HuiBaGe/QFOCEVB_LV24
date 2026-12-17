@@ -340,7 +340,7 @@
               <MiscControls></MiscControls>
               <Define>USE_STDPERIPH_DRIVER,GD32F30X_HD</Define>
               <Undefine></Undefine>
-              <IncludePath>..\..\Firmware\CMSIS;..\..\Firmware\CMSIS\GD\GD32F30x\Include;..\..\Firmware\GD32F30x_standard_peripheral\Include;..\;..\app;..\foc;..\src\board</IncludePath>
+              <IncludePath>..\..\Firmware\CMSIS;..\..\Firmware\CMSIS\GD\GD32F30x\Include;..\..\Firmware\GD32F30x_standard_peripheral\Include;..\;..\app;..\foc;..\src\board;..\src\encoder</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -435,6 +435,16 @@
               <FilePath>..\app\app_setup.h</FilePath>
             </File>
             <File>
+              <FileName>app_request.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\app\app_request.c</FilePath>
+            </File>
+            <File>
+              <FileName>app_request.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\app\app_request.h</FilePath>
+            </File>
+            <File>
               <FileName>systime.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\app\systime.c</FilePath>
@@ -482,6 +492,26 @@
           </Files>
         </Group>
         <Group>
+          <GroupName>Encoder</GroupName>
+          <Files>
+            <File>
+              <FileName>kth5502.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\src\encoder\kth5502.c</FilePath>
+            </File>
+            <File>
+              <FileName>kth5502.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\src\encoder\kth5502.h</FilePath>
+            </File>
+            <File>
+              <FileName>kth5502_bus.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\src\encoder\kth5502_bus.c</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
           <GroupName>FOC</GroupName>
           <Files>
             <File>
@@ -505,24 +535,24 @@
               <FilePath>..\foc\motor_ctrl.h</FilePath>
             </File>
             <File>
-              <FileName>foc_if.c</FileName>
+              <FileName>foc_enc.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\foc\foc_if.c</FilePath>
+              <FilePath>..\foc\foc_enc.c</FilePath>
             </File>
             <File>
-              <FileName>foc_if.h</FileName>
+              <FileName>foc_enc.h</FileName>
               <FileType>5</FileType>
-              <FilePath>..\foc\foc_if.h</FilePath>
+              <FilePath>..\foc\foc_enc.h</FilePath>
             </File>
             <File>
-              <FileName>foc_smo.c</FileName>
+              <FileName>foc_enc_calib.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\foc\foc_smo.c</FilePath>
+              <FilePath>..\foc\foc_enc_calib.c</FilePath>
             </File>
             <File>
-              <FileName>foc_smo.h</FileName>
+              <FileName>foc_enc_calib.h</FileName>
               <FileType>5</FileType>
-              <FilePath>..\foc\foc_smo.h</FilePath>
+              <FilePath>..\foc\foc_enc_calib.h</FilePath>
             </File>
             <File>
               <FileName>foc_svpwm.c</FileName>
@@ -613,6 +643,11 @@
               <FileName>gd32f30x_rcu.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\Firmware\GD32F30x_standard_peripheral\Source\gd32f30x_rcu.c</FilePath>
+            </File>
+            <File>
+              <FileName>gd32f30x_spi.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\Firmware\GD32F30x_standard_peripheral\Source\gd32f30x_spi.c</FilePath>
             </File>
             <File>
               <FileName>gd32f30x_timer.c</FileName>

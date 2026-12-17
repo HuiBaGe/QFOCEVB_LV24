@@ -18,7 +18,7 @@ volatile speed_pot_t g_speed_pot;
  *   n = clamp(n_min + (V - V_min) * (n_max - n_min) / (V_max - V_min), n_min, n_max) */
 static int32_t speed_pot_voltage_to_rpm(float voltage_v)
 {
-    const float speed_min_rpm = (float)IF_SWITCH_SPEED_RPM;
+    const float speed_min_rpm = (float)SPEED_POT_MIN_RPM;
     const float speed_max_rpm = (float)SPEED_MAX_RPM;
     const float slope_rpm_per_v = (speed_max_rpm - speed_min_rpm) / (SPEED_POT_MAX_VOLTAGE_V - SPEED_POT_MIN_VOLTAGE_V);
     float speed_rpm = speed_min_rpm + (voltage_v - SPEED_POT_MIN_VOLTAGE_V) * slope_rpm_per_v;
@@ -41,6 +41,13 @@ void speed_pot_init(void)
     g_speed_pot.voltage_v = 0.0f;
     g_speed_pot.is_enabled = 0U;
     g_speed_pot.speed_rpm = 0;
+    g_speed_pot.is_overridden = 0U;
+    g_speed_pot.was_enabled = 0U;
+}
+
+void speed_pot_set_override(void)
+{
+    g_speed_pot.is_overridden = 1U;
 }
 
 void speed_pot_task_100ms(void)
@@ -75,11 +82,27 @@ void speed_pot_task_100ms(void)
         g_speed_pot.is_enabled = 0U;
     }
 
-    /* 4) 下发目标转速 | Dispatch target speed */
-    g_speed_pot.speed_rpm = (g_speed_pot.is_enabled != 0U) ? speed_pot_voltage_to_rpm(g_speed_pot.voltage_v) : 0;
-    motor_ctrl_set_target(g_speed_pot.speed_rpm);
+    /* 4) 下发目标转速 | Dispatch target speed
+     *    电位计转过开启阈值才下发; 回零时下发一次 0 (停机), 之后停在零位不再干预, 接口 / 应用可以自己控制电机
+     *    接管期间 (接口请求到来时电位计不在零位) 不下发, 电位计回零后交还控制权 (此时按回零停机处理)
+     *    | The pot commands only while it is turned up, plus one 0 when it returns to zero; at zero it
+     *    leaves the motor to the API. While overridden (a request arrived with the pot up) it waits
+     *    for the pot to return to zero */
+    if (g_speed_pot.is_overridden != 0U)
+    {
+        if (g_speed_pot.voltage_v < SPEED_POT_OFF_VOLTAGE_V)
+        {
+            g_speed_pot.is_overridden = 0U;
+        }
+    }
+    else if ((g_speed_pot.is_enabled != 0U) || (g_speed_pot.was_enabled != 0U))
+    {
+        g_speed_pot.speed_rpm = (g_speed_pot.is_enabled != 0U) ? speed_pot_voltage_to_rpm(g_speed_pot.voltage_v) : 0;
+        motor_ctrl_set_target(g_speed_pot.speed_rpm);
+    }
+    g_speed_pot.was_enabled = g_speed_pot.is_enabled;
 
-    /* 5) 回零清锁存故障 | Clear latched fault when returned below V_off */
+    /* 6) 回零清锁存故障 | Clear latched fault when returned below V_off */
     if ((g_speed_pot.voltage_v < SPEED_POT_OFF_VOLTAGE_V) && (motor_ctrl_get_fault() != 0U))
     {
         motor_ctrl_clear_fault();
