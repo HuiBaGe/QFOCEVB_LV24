@@ -9,6 +9,7 @@ Keil 工程 `../Keil5_project/Project.uvprojx`（target：`GD32F303_FOC`）的 G
 | `Makefile` | 构建脚本。Windows 下 `cmd.exe`、Git Bash、双击 `build.bat` 行为一致；Linux / macOS 用 `make` |
 | `build.bat` | Windows 下的构建入口：找工具链、调 make；`build.bat clean` 清理后全量重编，`build.bat flash` 编译加下载 |
 | `download.bat` | 用 J-Link 烧录 `build\Project.hex`（SWD），烧完复位运行 |
+| `download.sh` | `download.bat` 的 macOS / Linux 版：用 J-Link 烧录 `build/Project.hex`（SWD），烧完复位运行；`make flash` 在 macOS / Linux 上调用它 |
 | `gd32f303rc.ld` | 链接脚本：Flash 256 KB @ 0x08000000，SRAM 48 KB @ 0x20000000，与 Keil 的 `Project.sct` 划分一致 |
 | `startup_gd32f30x_hd.S` | 启动文件。76 项中断向量表与 Keil 的 `startup_gd32f30x_hd.s` 逐项对应，顺序与 `gd32f30x.h` 的中断号一致 |
 | `syscalls.c` | newlib 的系统调用。Keil 下 `printf` 经 `fputc()` 发到 USART0；newlib 的 `printf` 走 `_write()`，这里把 `_write()` 接到同一个 `fputc()` |
@@ -19,8 +20,9 @@ Keil 工程 `../Keil5_project/Project.uvprojx`（target：`GD32F303_FOC`）的 G
 | 工具 | 要求 | 本机验证过的版本 |
 |---|---|---|
 | `arm-none-eabi-gcc` | 在 PATH 里，或设环境变量 `GCC_PATH` = 它的 bin 目录 | xPack 12.3.1-1.2 |
-| GNU make | `mingw32-make` 或 `make`，**4.0 以上**；在 PATH 里，或设 `MAKE_PATH` | mingw32-make 4.2.1 |
+| GNU make | `mingw32-make` 或 `make`，**4.0 以上**；在 PATH 里，或设 `MAKE_PATH`。macOS 自带的是 3.81，要另外安装 | mingw32-make 4.2.1 |
 | Python 3 | 可选，只用来生成 `Project.jscope.txt`；没有时编译照常成功 | 3.12 |
+| J-Link Commander（`JLinkExe`） | 只烧录时需要。在 PATH 里，或装在 SEGGER 的默认目录 `/Applications/SEGGER/JLink*/`（macOS）；也可以用环境变量 `JLINK_EXE` 指定 | V9.98（macOS） |
 
 ## 编译
 
@@ -68,10 +70,14 @@ J-Scope 的 HSS 模式靠 J-Link 周期读内存采样，固件不用改。它�
 build.bat flash                 编译 + 下载
 download.bat                    只下载现有的 build\Project.hex
 set DRY_RUN=true&& download.bat 只打印 J-Link 脚本，不擦不烧（等号后面不要加空格）
+make flash                      macOS / Linux：编译 + 下载（调用 download.sh）
+./download.sh                   macOS / Linux：只下载现有的 build/Project.hex
+DRY_RUN=true ./download.sh      macOS / Linux：只打印 J-Link 脚本，不擦不烧
 ```
 
 - `download.bat` 先擦 App 区 0x08000000 ~ 0x0803DFFF（与 `Keil5_project\UserTools\download.bat` 相同），再烧 hex。DeviceInfo（0x0803E800）、MotorParams（0x0803F800）不动。`set ERASE_APP=false` 可以跳过整区擦除，这时只擦镜像覆盖的页。
 - Keil 编出的 hex 也用它烧：`set HEX=..\Keil5_project\output\Project.hex&& download.bat`。
+- macOS / Linux 用 `download.sh`，行为相同：`make flash` 编译加下载，`./download.sh` 只下载；`ERASE_APP=false ./download.sh` 跳过整区擦除，`DRY_RUN=true ./download.sh` 试运行。Keil 编出的 hex：`HEX=../Keil5_project/output/Project.hex ./download.sh`（相对路径按脚本所在目录算）。
 - 用 `Project.bin` 时，加载地址填 0x08000000。
 - 烧录时会整区擦除 124 页，比只写镜像慢几秒。
 
@@ -113,11 +119,14 @@ Keil 工程里的发布流程（`zfoc_bin_gain.bat` 签名、`devinfo_gen.bat` �
 - ELF 的调试信息全部是 DWARF 4；用 2020 年的 GDB（GNU Arm Embedded Toolchain 10.2）能读出变量的地址、类型和成员偏移。
 - `Project.jscope.txt` 里结构体大小和核对过的成员偏移与 Keil 构建一致。
 
+macOS（2026-12-17）：`download.sh` 用 J-Link Commander V9.98 实际烧录过一次，J-Link 报告擦除 124 页、烧写并校验通过，然后复位运行。
+
 **没有验证**：
 
 - 今天这一版 GCC 固件还没有在板子上运行过。使用者烧录过 2026-12-08 早上 07:15 的 GCC 镜像（那一版还带顺风起动和串口调试协议）。`build\` 里如果还是旧镜像，要先重新编译再烧。现在电机由调速电位计控制，串口上没有协议；中断时序和闭环运行都以这一版上板的结果为准，烧录用 `build.bat flash`。
 - J-Scope 软件里实际加载 `Project.elf` 没有试过，只按 J-Scope 手册（UM08028）的要求准备，并用旧版 GDB 旁证了调试信息可读。
 - `download.bat` 只试过试运行和报错路径，没有执行过真正的烧录。
+- macOS 上 `make flash` 没有跑过，只单独运行过 `download.sh`；烧进去的固件在板子上的运行情况没有核对。
 
 ## 注意事项
 

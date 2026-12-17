@@ -8,7 +8,7 @@
 # 用法:
 #   make  (或 build.bat)  编译 -> build/Project.elf / .hex / .bin / .map / .jscope.txt
 #   make clean            删除 build/
-#   make flash            编译 + J-Link 下载 (调用 download.bat)
+#   make flash            编译 + J-Link 下载 (Windows 调用 download.bat, macOS / Linux 调用 download.sh)
 #   make OPT=-O1          临时指定优化等级 (默认见下方 OPT)
 #   make LTO=0            关闭链接期优化 (默认开, 对应 Keil 的 v6Lto=1)
 #
@@ -171,8 +171,13 @@ endif
 ifeq ($(HOST_SH),posix)
   MAKE_DIR = mkdir -p $(BUILD_DIR)
   RM_DIR   = rm -rf $(BUILD_DIR)
-  # Git Bash 里 "cmd /c" 的 /c 会被当成路径改写, 要写成 //c
-  RUN_BAT  = cmd //c download.bat
+  ifeq ($(OS),Windows_NT)
+    # Git Bash 里 "cmd /c" 的 /c 会被当成路径改写, 要写成 //c
+    RUN_BAT  = cmd //c download.bat
+  else
+    # macOS / Linux: download.sh 是 download.bat 的 sh 版 (J-Link Commander 在这里是 JLinkExe)
+    RUN_BAT  = ./download.sh
+  endif
 else
   MAKE_DIR = if not exist "$(BUILD_DIR)" mkdir "$(BUILD_DIR)"
   RM_DIR   = rmdir /s /q $(BUILD_DIR)
